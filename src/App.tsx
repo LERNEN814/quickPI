@@ -58,6 +58,8 @@ export default function App() {
     cloneActiveBranch,
     forkMissingWorktreeToParent,
     reconnectExitedWorker,
+    detachThread,
+    markWorktreeRemoved,
     resolveTrustPrompt,
   } = useThreadStore();
   const { checkOutdated, refreshPackages } = useUpdateStore();
@@ -146,29 +148,41 @@ export default function App() {
         useSettingsStore.getState().setQuitConfirmThreads(streamingThreadIds);
       }),
       onHostEvent("quickpi://handoff-open", (payload) => {
-        void (async () => {
-          if (payload.sessionFile) {
-            await openHistoricalSession({
-              id: `handoff-${Date.now()}`,
-              sessionFile: payload.sessionFile,
-              cwd: payload.cwd,
-              projectKey: payload.cwd.toLowerCase(),
-              title: "Terminal Handoff",
-              timestamp: new Date().toISOString(),
-              mtimeMs: Date.now(),
-              messageCount: 0,
-              worktreeBranch: null,
-              worktreePath: null,
-              worktreeMissing: false,
-              parentRepoPath: null,
-            });
-          } else {
-            await createNewThread(payload.cwd);
-          }
-          void refreshWorkspace();
-        })();
+        void handleHandoffPayload(payload);
       }),
     ];
+
+    // Pull any startup quickpi:// URI buffered before React mounted (zero 600ms sleep race)
+    void ipc.takePendingHandoff().then((payload) => {
+      if (payload) void handleHandoffPayload(payload);
+    });
+
+    async function handleHandoffPayload(payload: {
+      cwd: string;
+      sessionFile: string | null;
+      newSession: boolean;
+    }) {
+      if (payload.sessionFile) {
+        await openHistoricalSession({
+          id: `handoff-${Date.now()}`,
+          sessionFile: payload.sessionFile,
+          cwd: payload.cwd,
+          projectKey: payload.cwd.toLowerCase(),
+          title: "Terminal Handoff",
+          timestamp: new Date().toISOString(),
+          mtimeMs: Date.now(),
+          messageCount: 0,
+          worktreeBranch: null,
+          worktreePath: null,
+          worktreeMissing: false,
+          parentRepoPath: null,
+        });
+      } else {
+        await createNewThread(payload.cwd);
+      }
+      void refreshWorkspace();
+    }
+
     return () => {
       for (const p of unsubs) {
         void p.then((fn) => fn());
@@ -183,11 +197,20 @@ export default function App() {
 
   const handleOpenExternalTerminal = async () => {
     if (!activeThread) return;
+    if (
+      activeThread.stream.isStreaming &&
+      !window.confirm(
+        "This thread is actively streaming. Detach Pi RPC worker and open the session in an external terminal?",
+      )
+    ) {
+      return;
+    }
     await ipc.openInExternalTerminal(
       activeThread.attached ? activeThread.id : null,
       activeThread.cwd,
       activeThread.sessionFile,
     );
+    detachThread(activeThread.id);
   };
 
   return (
@@ -290,10 +313,15 @@ export default function App() {
                   setDraft(activeThread.id, prompt);
                 }}
                 onOpenTerminal={() => void handleOpenExternalTerminal()}
-                onRemoveWorktree={(force, delBranch) => {
-                  void ipc
-                    .gitRemoveWorktree(activeThread.cwd, force, delBranch)
-                    .then(() => refreshWorkspace());
+                onRemoveWorktree={async (force, delBranch) => {
+                  // Close active RPC worker and any embedded PTY in this worktree first so Windows releases CWD locks
+                  if (activeThread.attached) {
+                    await ipc.threadClose(activeThread.id);
+                  }
+                  await ipc.ptyKill(activeThread.id).catch(() => {});
+                  await ipc.gitRemoveWorktree(activeThread.cwd, force, delBranch);
+                  markWorktreeRemoved(activeThread.id);
+                  await refreshWorkspace();
                 }}
               />
             )}

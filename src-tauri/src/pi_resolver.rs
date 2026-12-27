@@ -78,10 +78,41 @@ fn find_in_path(candidates: &[&str], path_env: Option<&OsStr>) -> Option<PathBuf
 
 fn resolve_node_binary(path_env: Option<&OsStr>) -> Option<PathBuf> {
     #[cfg(windows)]
-    let names = &["node.exe", "node.cmd", "node"];
+    let names = &["node.exe", "node"];
     #[cfg(not(windows))]
     let names = &["node"];
     find_in_path(names, path_env)
+}
+
+fn try_unwrap_cmd_shim(cmd_path: &Path, path_env: Option<&OsStr>) -> Option<ResolvedPi> {
+    let dir = cmd_path.parent()?;
+    let node = resolve_node_binary(path_env)?;
+    // 1. Check standard npm global shim sibling paths
+    let candidates = [
+        dir.join("pi-launcher.js"),
+        dir.join("node_modules")
+            .join("@earendil-works")
+            .join("pi-coding-agent")
+            .join("dist")
+            .join("cli.js"),
+        dir.join("node_modules")
+            .join("@mariozechner")
+            .join("pi-coding-agent")
+            .join("dist")
+            .join("cli.js"),
+    ];
+    for cand in candidates {
+        if cand.is_file() {
+            return Some(ResolvedPi {
+                program: node,
+                prefix_args: vec![cand.to_string_lossy().to_string()],
+                extra_env: Vec::new(),
+                version: None,
+                source: PiResolutionSource::Path,
+            });
+        }
+    }
+    None
 }
 
 fn resolve_explicit_path(
@@ -232,6 +263,16 @@ pub fn resolve_pi(
     let pi_names = &["pi"];
 
     if let Some(found) = find_in_path(pi_names, path_env) {
+        if found
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+            .unwrap_or(false)
+        {
+            if let Some(unwrapped) = try_unwrap_cmd_shim(&found, path_env) {
+                return Ok(unwrapped);
+            }
+        }
         return Ok(ResolvedPi {
             program: found,
             prefix_args: Vec::new(),
@@ -325,5 +366,50 @@ mod tests {
             Some(OsStr::new("")),
         );
         assert!(matches!(err, Err(PiResolveError::NotFound)));
+    }
+
+    #[test]
+    fn test_pi_cmd_shim_resolves_directly_to_node_cli_js_avoiding_cmd_shell() {
+        let tmp = tempdir().unwrap();
+        let bin_dir = tmp.path().join("npm-bin");
+        let pkg_dist = bin_dir
+            .join("node_modules")
+            .join("@earendil-works")
+            .join("pi-coding-agent")
+            .join("dist");
+        fs::create_dir_all(&pkg_dist).unwrap();
+        let cli_js = pkg_dist.join("cli.js");
+        fs::write(&cli_js, "console.log('hi');").unwrap();
+        fs::write(
+            bin_dir.join("pi.cmd"),
+            "@ECHO off\r\nnode \"%~dp0\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\cli.js\" %*\r\n",
+        )
+        .unwrap();
+
+        let path_val = format!(
+            "{};{}",
+            bin_dir.to_string_lossy(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let resolved = resolve_pi(
+            None,
+            None,
+            &tmp.path().join("no-managed"),
+            Some(OsStr::new(&path_val)),
+        )
+        .unwrap();
+        assert_eq!(resolved.source, PiResolutionSource::Path);
+        assert!(
+            resolved
+                .program
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_lowercase()
+                .starts_with("node"),
+            "expected direct node binary instead of .cmd shim, got {:?}",
+            resolved.program
+        );
+        assert_eq!(PathBuf::from(&resolved.prefix_args[0]), cli_js);
     }
 }

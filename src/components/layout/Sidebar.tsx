@@ -8,9 +8,9 @@ import {
   RefreshCw,
   Zap,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSettingsStore } from "../../stores/settingsStore";
-import { useThreadStore } from "../../stores/threadStore";
+import { normalizeSessionKey, useThreadStore } from "../../stores/threadStore";
 import { useUpdateStore } from "../../stores/updateStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import { PARTICLE_PRESETS } from "../particles/presets";
@@ -29,6 +29,9 @@ export function Sidebar() {
   const { packages, outdated } = useUpdateStore();
 
   const [useWorktree, setUseWorktree] = useState(config.defaultWorktreeEnabled);
+  useEffect(() => {
+    setUseWorktree(config.defaultWorktreeEnabled);
+  }, [config.defaultWorktreeEnabled]);
   const [collapsedProjects, setCollapsedProjects] = useState<
     Record<string, boolean>
   >({});
@@ -223,8 +226,16 @@ export function Sidebar() {
                 {!collapsed && (
                   <div className="mt-0.5 space-y-0.5">
                     {proj.sessions.slice(0, 20).map((sess) => {
-                      const live = threads[sess.id];
-                      const active = sess.id === activeThreadId;
+                      const sessFileKey = normalizeSessionKey(sess.sessionFile);
+                      const live =
+                        threads[sess.id] ??
+                        liveThreadList.find(
+                          (t) =>
+                            normalizeSessionKey(t.sessionFile) === sessFileKey,
+                        );
+                      const active =
+                        sess.id === activeThreadId ||
+                        (live != null && live.id === activeThreadId);
                       const streaming = live?.stream.isStreaming ?? false;
                       const approval =
                         (live?.stream.pendingDialogs.length ?? 0) > 0;

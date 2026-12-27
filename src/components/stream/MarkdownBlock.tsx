@@ -1,3 +1,4 @@
+import DOMPurify from "dompurify";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { Check, Copy } from "lucide-react";
@@ -43,6 +44,33 @@ function splitSegments(raw: string): ParsedSegment[] {
   return segments;
 }
 
+const HTML_PURIFY_CONFIG = {
+  FORBID_TAGS: [
+    "script",
+    "iframe",
+    "object",
+    "embed",
+    "form",
+    "input",
+    "button",
+    "foreignObject",
+    "set",
+    "animate",
+    "animateTransform",
+    "animateMotion",
+    "handler",
+  ],
+  FORBID_ATTR: [
+    "onerror",
+    "onload",
+    "onclick",
+    "onmouseover",
+    "onfocus",
+    "onblur",
+    "xlink:href",
+  ],
+};
+
 function renderMathAndMarkdown(src: string): string {
   // Replace display math $$...$$ and inline math $...$ before markdown
   const withDisplay = src.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr: string) => {
@@ -65,14 +93,18 @@ function renderMathAndMarkdown(src: string): string {
       }
     },
   );
-  return marked.parse(withInline, { async: false, breaks: true }) as string;
+  const rawHtml = marked.parse(withInline, { async: false, breaks: true }) as string;
+  return DOMPurify.sanitize(rawHtml, HTML_PURIFY_CONFIG);
 }
 
 function sanitizeSvg(svg: string): string | null {
   const trimmed = svg.trim();
   if (!trimmed.startsWith("<svg") || !trimmed.endsWith("</svg>")) return null;
-  if (/<script|on[a-z]+\s*=|javascript:/i.test(trimmed)) return null;
-  return trimmed;
+  const cleaned = DOMPurify.sanitize(trimmed, {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    ...HTML_PURIFY_CONFIG,
+  });
+  return cleaned.trim().startsWith("<svg") ? cleaned : null;
 }
 
 function CodeFence({ code, lang }: { code: string; lang: string }) {
@@ -151,7 +183,11 @@ function MermaidBlock({ chart }: { chart: string }) {
         mermaid.initialize({ startOnLoad: false, theme: "dark" });
         const id = `mmd-${Math.random().toString(36).slice(2, 9)}`;
         const out = await mermaid.render(id, chart);
-        if (!cancelled) setSvg(out.svg);
+        const safeSvg = DOMPurify.sanitize(out.svg, {
+          USE_PROFILES: { svg: true, svgFilters: true },
+          ...HTML_PURIFY_CONFIG,
+        });
+        if (!cancelled) setSvg(safeSvg);
       } catch {
         // Fallback to source code
       }

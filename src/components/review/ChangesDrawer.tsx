@@ -19,7 +19,7 @@ interface ChangesDrawerProps {
   onRefresh: () => void;
   onAskAiCommitMerge: () => void;
   onOpenTerminal: () => void;
-  onRemoveWorktree: (force: boolean, deleteBranch: boolean) => void;
+  onRemoveWorktree: (force: boolean, deleteBranch: boolean) => Promise<void> | void;
 }
 
 export function ChangesDrawer({
@@ -36,6 +36,7 @@ export function ChangesDrawer({
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [deleteBranch, setDeleteBranch] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!selectedFile) {
@@ -239,14 +240,23 @@ export function ChangesDrawer({
                   <button
                     type="button"
                     onClick={() => {
-                      onRemoveWorktree(!!changes.dirtyWorkingTree, deleteBranch);
-                      setConfirmRemove(false);
+                      setRemoveError(null);
+                      void Promise.resolve(
+                        onRemoveWorktree(!!changes.dirtyWorkingTree, deleteBranch),
+                      )
+                        .then(() => setConfirmRemove(false))
+                        .catch((err) => setRemoveError(String(err)));
                     }}
                     className="px-2 py-0.5 rounded bg-rose-500 text-white hover:bg-rose-400 cursor-pointer"
                   >
                     Confirm Remove
                   </button>
                 </div>
+                {removeError && (
+                  <div className="text-[10px] font-mono-code text-rose-300 break-words">
+                    {removeError}
+                  </div>
+                )}
               </div>
             )}
           </div>

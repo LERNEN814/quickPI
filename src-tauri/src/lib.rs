@@ -59,6 +59,7 @@ pub struct AppState {
     pub rpc: Arc<RpcManager>,
     pub pty: Arc<PtyManager>,
     pub watcher: Mutex<Option<RecommendedWatcher>>,
+    pub pending_handoff: Mutex<Option<HandoffPayload>>,
 }
 
 struct TauriRpcSink {
@@ -255,10 +256,11 @@ async fn save_project_trust(
     cwd: String,
     approved: bool,
 ) -> Result<(), String> {
-    let mut cfg = state.config_store.load().unwrap_or_default();
     let key = normalize_windows_path(Path::new(&cwd));
-    cfg.project_trust.insert(key, approved);
-    state.config_store.save(&cfg)
+    state.config_store.update(|cfg| {
+        cfg.project_trust.insert(key, approved);
+    })?;
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -313,11 +315,24 @@ async fn thread_send_rpc(
 
 #[tauri::command]
 async fn thread_respond_ext_ui(
+    app: AppHandle,
     state: State<'_, AppState>,
     thread_id: String,
     response: Value,
 ) -> Result<(), String> {
-    state.rpc.respond_extension_ui(&thread_id, response).await
+    state.rpc.respond_extension_ui(&thread_id, response).await?;
+    let active = state.rpc.list_streaming_threads().await.len();
+    let tip = if active == 0 {
+        "quickPI — Idle".to_string()
+    } else if active == 1 {
+        "quickPI — 1 thread running".to_string()
+    } else {
+        format!("quickPI — {active} threads running")
+    };
+    if let Some(tray) = app.tray_by_id("quickpi-tray") {
+        let _ = tray.set_tooltip(Some(tip));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -362,10 +377,11 @@ async fn git_create_worktree(
     slug: String,
 ) -> Result<WorktreeMeta, String> {
     let meta = git_service::create_worktree(Path::new(&repo_root), &slug)?;
-    let mut cfg = state.config_store.load().unwrap_or_default();
-    cfg.worktrees
-        .insert(normalize_windows_path(Path::new(&meta.worktree_path)), meta.clone());
-    state.config_store.save(&cfg)?;
+    let key = normalize_windows_path(Path::new(&meta.worktree_path));
+    let meta_clone = meta.clone();
+    state.config_store.update(|cfg| {
+        cfg.worktrees.insert(key, meta_clone);
+    })?;
     Ok(meta)
 }
 
@@ -405,6 +421,7 @@ async fn update_run_command(
     state: State<'_, AppState>,
     target: UpdateTarget,
     force_while_streaming: bool,
+    cwd: Option<String>,
 ) -> Result<UpdateRunResult, String> {
     let resolved = resolve_current_pi(&state)?;
     let run_id = format!("upd-{}", Uuid::new_v4());
@@ -412,6 +429,7 @@ async fn update_run_command(
     let res = execute_update_with_lifecycle(
         &resolved,
         target,
+        cwd.as_deref().map(Path::new),
         force_while_streaming,
         &state.rpc,
         &run_id,
@@ -544,11 +562,16 @@ async fn open_in_external_terminal(
     cwd: String,
     session_file: Option<String>,
 ) -> Result<(), String> {
+    let resolved = resolve_current_pi(&state)?;
     // Detach RPC worker first to guarantee exclusive write ownership on .jsonl
     if let Some(tid) = thread_id {
         state.rpc.close_thread(&tid).await?;
     }
-    launch_external_terminal(Path::new(&cwd), session_file.as_deref().map(Path::new))
+    launch_external_terminal(
+        &resolved,
+        Path::new(&cwd),
+        session_file.as_deref().map(Path::new),
+    )
 }
 
 #[tauri::command]
@@ -585,11 +608,21 @@ async fn uninstall_cli_bridge(app: AppHandle, state: State<'_, AppState>) -> Res
     ];
     let run_id = format!("bridge-{}", Uuid::new_v4());
     let app_log = app.clone();
-    let _ = run_pi_cli_streaming(&resolved, &args, None, &run_id, move |ev| {
+    let code = run_pi_cli_streaming(&resolved, &args, None, &run_id, move |ev| {
         let _ = app_log.emit("quickpi://update-log", ev);
     })
     .await?;
+    if code != Some(0) {
+        return Err(format!("pi remove bridge exited with code {code:?}"));
+    }
     Ok(())
+}
+
+#[tauri::command]
+async fn take_pending_handoff(
+    state: State<'_, AppState>,
+) -> Result<Option<HandoffPayload>, String> {
+    Ok(state.pending_handoff.lock().unwrap().take())
 }
 
 #[tauri::command]
@@ -663,12 +696,17 @@ pub fn run() {
             })
             .ok();
 
+            let initial_handoff: Option<HandoffPayload> = std::env::args()
+                .find(|a| a.starts_with("quickpi://"))
+                .and_then(|u| parse_quickpi_uri(&u).ok());
+
             let state = AppState {
                 config_store: ConfigStore::new(ConfigStore::default_path()),
                 agent_dir,
                 rpc,
                 pty: Arc::new(PtyManager::new()),
                 watcher: Mutex::new(watcher),
+                pending_handoff: Mutex::new(initial_handoff),
             };
             app.manage(state);
 
@@ -723,20 +761,6 @@ pub fn run() {
             }
             let _ = tray_builder.build(app)?;
 
-            // Forward initial launch quickpi:// URI once frontend loads
-            let startup_args: Vec<String> = std::env::args().collect();
-            let app_init = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-                let parsed: Option<HandoffPayload> = startup_args
-                    .iter()
-                    .find(|a| a.starts_with("quickpi://"))
-                    .and_then(|u| parse_quickpi_uri(u).ok());
-                if let Some(p) = parsed {
-                    let _ = app_init.emit("quickpi://handoff-open", p);
-                }
-            });
-
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -774,6 +798,7 @@ pub fn run() {
             open_in_external_terminal,
             install_cli_bridge,
             uninstall_cli_bridge,
+            take_pending_handoff,
             quit_app,
         ])
         .run(tauri::generate_context!())

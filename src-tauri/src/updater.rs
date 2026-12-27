@@ -102,13 +102,26 @@ where
     let cb_out = cb.clone();
     let t_out = tokio::spawn(async move {
         if let Some(out) = stdout {
-            let mut lines = BufReader::new(out).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                cb_out(UpdateLogEvent {
-                    run_id: run_out.clone(),
-                    stream: "stdout".into(),
-                    line,
-                });
+            let mut reader = BufReader::new(out);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if buf.last() == Some(&b'\n') {
+                            buf.pop();
+                        }
+                        if buf.last() == Some(&b'\r') {
+                            buf.pop();
+                        }
+                        cb_out(UpdateLogEvent {
+                            run_id: run_out.clone(),
+                            stream: "stdout".into(),
+                            line: String::from_utf8_lossy(&buf).into_owned(),
+                        });
+                    }
+                }
             }
         }
     });
@@ -117,13 +130,26 @@ where
     let cb_err = cb.clone();
     let t_err = tokio::spawn(async move {
         if let Some(err) = stderr {
-            let mut lines = BufReader::new(err).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                cb_err(UpdateLogEvent {
-                    run_id: run_err.clone(),
-                    stream: "stderr".into(),
-                    line,
-                });
+            let mut reader = BufReader::new(err);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if buf.last() == Some(&b'\n') {
+                            buf.pop();
+                        }
+                        if buf.last() == Some(&b'\r') {
+                            buf.pop();
+                        }
+                        cb_err(UpdateLogEvent {
+                            run_id: run_err.clone(),
+                            stream: "stderr".into(),
+                            line: String::from_utf8_lossy(&buf).into_owned(),
+                        });
+                    }
+                }
             }
         }
     });
@@ -140,6 +166,7 @@ where
 pub async fn execute_update_with_lifecycle<F>(
     resolved: &ResolvedPi,
     target: UpdateTarget,
+    cwd: Option<&Path>,
     force_while_streaming: bool,
     rpc: &RpcManager,
     run_id: &str,
@@ -169,7 +196,8 @@ where
     });
 
     let cb_inner = cb.clone();
-    let exit_code = run_pi_cli_streaming(resolved, &args, None, run_id, move |ev| cb_inner(ev)).await?;
+    let exit_code =
+        run_pi_cli_streaming(resolved, &args, cwd, run_id, move |ev| cb_inner(ev)).await?;
     if exit_code != Some(0) {
         return Ok(UpdateRunResult {
             status: "failed".into(),
@@ -303,9 +331,55 @@ pub fn list_installed_packages(
     Ok(pkgs)
 }
 
+pub fn npm_latest_url(pkg_name: &str) -> String {
+    if let Some((scope, name)) = pkg_name.split_once('/') {
+        format!(
+            "https://registry.npmjs.org/{}/{}/latest",
+            scope,
+            urlencoding::encode(name)
+        )
+    } else {
+        format!(
+            "https://registry.npmjs.org/{}/latest",
+            urlencoding::encode(pkg_name)
+        )
+    }
+}
+
+fn parse_semver(v: &str) -> Option<(u64, u64, u64, Option<String>)> {
+    let trimmed = v.trim().trim_start_matches('v');
+    let without_build = trimmed.split('+').next()?;
+    let (core, pre) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p.to_string())),
+        None => (without_build, None),
+    };
+    let mut parts = core.split('.');
+    let maj = parts.next()?.parse::<u64>().ok()?;
+    let min = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let pat = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((maj, min, pat, pre))
+}
+
+pub fn is_version_outdated(installed: &str, latest: &str) -> bool {
+    match (parse_semver(installed), parse_semver(latest)) {
+        (Some((imaj, imin, ipat, ipre)), Some((lmaj, lmin, lpat, lpre))) => {
+            match (imaj, imin, ipat).cmp(&(lmaj, lmin, lpat)) {
+                std::cmp::Ordering::Less => true,
+                std::cmp::Ordering::Greater => false,
+                std::cmp::Ordering::Equal => match (ipre, lpre) {
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => false,
+                    (Some(a), Some(b)) => a < b,
+                },
+            }
+        }
+        _ => installed.trim() != latest.trim(),
+    }
+}
+
 async fn fetch_npm_latest(client: &reqwest::Client, pkg_name: &str) -> Option<String> {
-    let encoded = urlencoding::encode(pkg_name);
-    let url = format!("https://registry.npmjs.org/{encoded}/latest");
+    let url = npm_latest_url(pkg_name);
     let resp = client.get(url).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
@@ -323,7 +397,7 @@ pub async fn check_outdated_cached(
     if !force {
         if let Ok(cfg) = config.load() {
             if let (Some(ts), Some(cached)) = (cfg.last_outdated_check_ms, cfg.cached_outdated) {
-                if now_ms - ts < OUTDATED_CACHE_TTL_MS {
+                if !cached.offline && now_ms - ts < OUTDATED_CACHE_TTL_MS {
                     return cached;
                 }
             }
@@ -342,7 +416,7 @@ pub async fn check_outdated_cached(
     let pi_latest = fetch_npm_latest(&client, "@earendil-works/pi-coding-agent").await;
     let offline = pi_latest.is_none();
     let pi_outdated = match (&pi_installed, &pi_latest) {
-        (Some(cur), Some(lat)) => cur != lat,
+        (Some(cur), Some(lat)) => is_version_outdated(cur, lat),
         _ => false,
     };
 
@@ -354,7 +428,7 @@ pub async fn check_outdated_cached(
             if pkg.source.starts_with("npm:") && !is_pinned_npm_source(&pkg.source) {
                 let latest = fetch_npm_latest(&client, &pkg.name).await;
                 let is_out = match (&pkg.installed_version, &latest) {
-                    (Some(cur), Some(lat)) => cur != lat,
+                    (Some(cur), Some(lat)) => is_version_outdated(cur, lat),
                     _ => false,
                 };
                 if is_out {
@@ -381,10 +455,11 @@ pub async fn check_outdated_cached(
         total_outdated_count: outdated_count,
     };
 
-    if let Ok(mut cfg) = config.load() {
-        cfg.last_outdated_check_ms = Some(now_ms);
-        cfg.cached_outdated = Some(status.clone());
-        let _ = config.save(&cfg);
+    if !offline {
+        let _ = config.update(|cfg| {
+            cfg.last_outdated_check_ms = Some(now_ms);
+            cfg.cached_outdated = Some(status.clone());
+        });
     }
 
     status
@@ -497,6 +572,7 @@ process.stdin.on('end', () => process.exit(0));
         let blocked = execute_update_with_lifecycle(
             &update_pi,
             UpdateTarget::All,
+            None,
             false,
             &rpc,
             "run-1",
@@ -510,6 +586,7 @@ process.stdin.on('end', () => process.exit(0));
         let forced = execute_update_with_lifecycle(
             &update_pi,
             UpdateTarget::All,
+            None,
             true,
             &rpc,
             "run-2",
@@ -522,5 +599,45 @@ process.stdin.on('end', () => process.exit(0));
         assert_eq!(forced.busy_threads_needing_restart, vec!["busy-t"]);
 
         rpc.shutdown_all().await;
+    }
+
+    #[test]
+    fn test_scoped_npm_url_and_semver_comparison() {
+        assert_eq!(
+            npm_latest_url("@earendil-works/pi-coding-agent"),
+            "https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest"
+        );
+        assert_eq!(
+            npm_latest_url("pi-lens"),
+            "https://registry.npmjs.org/pi-lens/latest"
+        );
+        assert!(is_version_outdated("1.12.0", "1.12.1"));
+        assert!(!is_version_outdated("1.13.0-beta.1", "1.12.1"));
+        assert!(!is_version_outdated("1.12.0", "1.12.0"));
+        assert!(is_version_outdated("1.12.0-beta.1", "1.12.0"));
+    }
+
+    #[tokio::test]
+    async fn test_streaming_cli_handles_non_utf8_output_without_aborting_drain() {
+        let resolved = ResolvedPi {
+            program: PathBuf::from("node"),
+            prefix_args: vec![
+                "-e".into(),
+                "process.stdout.write(Buffer.from([0xB2,0xE2,0x0A])); console.log('tail-ok');".into(),
+                "--".into(),
+            ],
+            extra_env: vec![],
+            version: None,
+            source: PiResolutionSource::Override,
+        };
+        let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let lines_c = lines.clone();
+        let code = run_pi_cli_streaming(&resolved, &[], None, "r-utf8", move |ev| {
+            lines_c.lock().unwrap().push(ev.line);
+        })
+        .await
+        .unwrap();
+        assert_eq!(code, Some(0));
+        assert!(lines.lock().unwrap().iter().any(|l| l == "tail-ok"));
     }
 }

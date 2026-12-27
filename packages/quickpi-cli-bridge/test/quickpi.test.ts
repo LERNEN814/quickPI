@@ -85,4 +85,20 @@ describe("quickpi-cli-bridge /quickpi handoff", () => {
       "warning",
     );
   });
+
+  it("does NOT shut down CLI if openUri reports spawn failure", async () => {
+    const ctx = makeCtx();
+    const deps: HandoffDeps = {
+      isProtocolRegistered: vi.fn().mockReturnValue(true),
+      openUri: vi.fn().mockResolvedValue(false),
+      fileExists: vi.fn().mockReturnValue(true),
+    };
+
+    await handleQuickPiHandoff(ctx, deps);
+    expect(ctx.shutdown).not.toHaveBeenCalled();
+    expect(ctx.ui.notify).toHaveBeenCalledWith(
+      expect.stringMatching(/failed to launch/i),
+      "error",
+    );
+  });
 });

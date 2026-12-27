@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -69,11 +71,52 @@ impl Default for AppConfig {
 #[derive(Debug, Clone)]
 pub struct ConfigStore {
     pub path: PathBuf,
+    lock: Arc<Mutex<()>>,
+}
+
+fn atomic_replace(src: &Path, dst: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+        let src_w: Vec<u16> = src
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let dst_w: Vec<u16> = dst
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let ok = MoveFileExW(
+            src_w.as_ptr(),
+            dst_w.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        );
+        if ok == 0 {
+            return Err(format!(
+                "MoveFileExW failed committing {}: {}",
+                dst.display(),
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(src, dst).map_err(|e| format!("Failed to commit config {}: {e}", dst.display()))
+    }
 }
 
 impl ConfigStore {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            lock: Arc::new(Mutex::new(())),
+        }
     }
 
     pub fn default_path() -> PathBuf {
@@ -88,7 +131,7 @@ impl ConfigStore {
             .join("config.json")
     }
 
-    pub fn load(&self) -> Result<AppConfig, String> {
+    fn load_unlocked(&self) -> Result<AppConfig, String> {
         if !self.path.exists() {
             return Ok(AppConfig::default());
         }
@@ -98,22 +141,43 @@ impl ConfigStore {
             .map_err(|e| format!("Failed to parse config {}: {e}", self.path.display()))
     }
 
-    pub fn save(&self, cfg: &AppConfig) -> Result<(), String> {
+    fn save_unlocked(&self, cfg: &AppConfig) -> Result<(), String> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create config dir {}: {e}", parent.display()))?;
         }
         let json = serde_json::to_string_pretty(cfg)
             .map_err(|e| format!("Failed to serialize config: {e}"))?;
-        let tmp_path = self.path.with_extension("json.tmp");
+        let tmp_name = format!("config.{}.tmp", Uuid::new_v4().simple());
+        let tmp_path = self.path.with_file_name(tmp_name);
         fs::write(&tmp_path, json)
             .map_err(|e| format!("Failed to write temp config {}: {e}", tmp_path.display()))?;
-        if self.path.exists() {
-            let _ = fs::remove_file(&self.path);
+        if let Err(err) = atomic_replace(&tmp_path, &self.path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
         }
-        fs::rename(&tmp_path, &self.path)
-            .map_err(|e| format!("Failed to commit config {}: {e}", self.path.display()))?;
         Ok(())
+    }
+
+    pub fn load(&self) -> Result<AppConfig, String> {
+        let _guard = self.lock.lock().map_err(|_| "Config lock poisoned".to_string())?;
+        self.load_unlocked()
+    }
+
+    pub fn save(&self, cfg: &AppConfig) -> Result<(), String> {
+        let _guard = self.lock.lock().map_err(|_| "Config lock poisoned".to_string())?;
+        self.save_unlocked(cfg)
+    }
+
+    pub fn update<F>(&self, f: F) -> Result<AppConfig, String>
+    where
+        F: FnOnce(&mut AppConfig),
+    {
+        let _guard = self.lock.lock().map_err(|_| "Config lock poisoned".to_string())?;
+        let mut cfg = self.load_unlocked().unwrap_or_default();
+        f(&mut cfg);
+        self.save_unlocked(&cfg)?;
+        Ok(cfg)
     }
 }
 
@@ -143,5 +207,34 @@ mod tests {
         store.save(&cfg).unwrap();
         let loaded = store.load().unwrap();
         assert_eq!(loaded, cfg);
+    }
+
+    #[test]
+    fn test_concurrent_update_serializes_and_preserves_both_writes() {
+        let dir = tempdir().unwrap();
+        let store = Arc::new(ConfigStore::new(dir.path().join("config.json")));
+        let s1 = store.clone();
+        let s2 = store.clone();
+        let t1 = std::thread::spawn(move || {
+            for i in 0..10 {
+                s1.update(|cfg| {
+                    cfg.project_trust.insert(format!("p1-{i}"), true);
+                })
+                .unwrap();
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            for i in 0..10 {
+                s2.update(|cfg| {
+                    cfg.project_trust.insert(format!("p2-{i}"), false);
+                })
+                .unwrap();
+            }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let final_cfg = store.load().unwrap();
+        assert_eq!(final_cfg.project_trust.len(), 20);
     }
 }

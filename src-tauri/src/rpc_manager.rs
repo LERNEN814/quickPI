@@ -193,18 +193,33 @@ impl RpcManager {
             let _ = stdin.shutdown().await;
         });
 
-        // Stderr reader task
+        // Stderr reader task — raw byte drain with lossy UTF-8 so non-UTF-8 locales never deadlock pipes
         let ring_clone = stderr_ring.clone();
         let stderr_handle = tokio::spawn(async move {
             let mut reader = BufReader::new(stderr);
             let mut buf = Vec::new();
-            while let Ok(Some(line)) = RpcFrameReader::read_next_frame(&mut reader, &mut buf).await
-            {
-                let mut ring = ring_clone.lock().await;
-                if ring.len() >= STDERR_RING_CAPACITY {
-                    ring.pop_front();
+            loop {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if buf.last() == Some(&b'\n') {
+                            buf.pop();
+                        }
+                        if buf.last() == Some(&b'\r') {
+                            buf.pop();
+                        }
+                        if buf.is_empty() {
+                            continue;
+                        }
+                        let line = String::from_utf8_lossy(&buf).into_owned();
+                        let mut ring = ring_clone.lock().await;
+                        if ring.len() >= STDERR_RING_CAPACITY {
+                            ring.pop_front();
+                        }
+                        ring.push_back(line);
+                    }
                 }
-                ring.push_back(line);
             }
         });
 
@@ -215,8 +230,16 @@ impl RpcManager {
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             let mut buf = Vec::new();
-            while let Ok(Some(line)) = RpcFrameReader::read_next_frame(&mut reader, &mut buf).await
-            {
+            loop {
+                let line = match RpcFrameReader::read_next_frame(&mut reader, &mut buf).await {
+                    Ok(Some(l)) => l,
+                    Ok(None) => break,
+                    Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                        // Skip non-UTF-8 noise frame instead of stalling stdout drain
+                        continue;
+                    }
+                    Err(_) => break,
+                };
                 let Ok(val) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
@@ -375,19 +398,26 @@ impl RpcManager {
     }
 
     pub async fn shutdown_idle_workers(&self) -> Vec<String> {
-        let idle_ids: Vec<String> = {
-            let map = self.workers.lock().await;
-            map.iter()
+        // Atomically check is_streaming and remove idle workers in a single lock acquisition (no TOCTOU race)
+        let to_close: Vec<(String, Arc<WorkerHandle>)> = {
+            let mut map = self.workers.lock().await;
+            let idle_ids: Vec<String> = map
+                .iter()
                 .filter(|(_, w)| !w.is_streaming.load(Ordering::SeqCst))
                 .map(|(id, _)| id.clone())
-                .collect()
-        };
-        let mut closed = Vec::new();
-        for id in idle_ids {
-            if let Some(worker) = self.workers.lock().await.remove(&id) {
-                Self::close_worker_handle(worker).await;
-                closed.push(id);
+                .collect();
+            let mut drained = Vec::with_capacity(idle_ids.len());
+            for id in idle_ids {
+                if let Some(worker) = map.remove(&id) {
+                    drained.push((id, worker));
+                }
             }
+            drained
+        };
+        let mut closed = Vec::with_capacity(to_close.len());
+        for (id, worker) in to_close {
+            Self::close_worker_handle(worker).await;
+            closed.push(id);
         }
         closed.sort();
         closed
@@ -685,5 +715,53 @@ process.stdin.on('end', () => process.exit(0));
         assert_eq!(mgr.list_streaming_threads().await, vec!["busy-1"]);
 
         mgr.shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn test_non_utf8_bytes_in_stderr_and_stdout_do_not_stall_drain() {
+        let script = r#"
+process.stderr.write(Buffer.from([0xC0, 0xAF, 0xFF, 0x0A]));
+process.stderr.write('after-bad-utf8\n');
+process.stdout.write(Buffer.from([0xFF, 0xFE, 0x0A]));
+let buf = Buffer.alloc(0);
+process.stdin.on('data', (chunk) => {
+  buf = Buffer.concat([buf, chunk]);
+  let idx;
+  while ((idx = buf.indexOf(10)) !== -1) {
+    const line = buf.subarray(0, idx).toString('utf8').replace(/\r$/, '');
+    buf = buf.subarray(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    process.stdout.write(JSON.stringify({ id: msg.id, type: 'response', command: msg.type, success: true }) + '\n');
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+"#;
+        let sink = Arc::new(TestSink::default());
+        let mgr = RpcManager::new(sink.clone());
+        mgr.start_thread(
+            &mock_node_pi(script),
+            RpcStartOptions {
+                thread_id: "utf8".into(),
+                cwd: std::env::current_dir().unwrap(),
+                session_file: None,
+                fork_from: None,
+                no_session: true,
+                trust_args: vec![],
+                initial_name: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let resp = tokio::time::timeout(
+            Duration::from_secs(3),
+            mgr.send_command("utf8", json!({"type": "ping"})),
+        )
+        .await
+        .expect("stdout must stay alive after invalid UTF-8 frame")
+        .unwrap();
+        assert_eq!(resp["success"], true);
+        mgr.close_thread("utf8").await.unwrap();
     }
 }

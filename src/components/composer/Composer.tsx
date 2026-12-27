@@ -41,6 +41,12 @@ export function Composer({
   >([]);
   const [excludeBashFromCtx, setExcludeBashFromCtx] = useState(false);
 
+  // Isolate pending image attachments per thread
+  useEffect(() => {
+    setImages([]);
+    setSuggestions([]);
+  }, [thread.id]);
+
   const { stream, draft } = thread;
   const visualState = deriveAgentVisualState(stream);
   const aboveWidgets = Object.values(stream.widgets).filter(
@@ -76,25 +82,28 @@ export function Composer({
 
     if (atMatch && !thread.worktreeMissing) {
       const q = atMatch[1];
-      void ipc
-        .listWorkspaceFiles(thread.cwd, q, 8)
-        .then((files) => {
-          if (cancelled) return;
-          setSuggestions(
-            files.map((f) => ({
-              label: `@${f}`,
-              desc: "file",
-              insert: draft.replace(/(?:^|\s)@([^\s]*)$/, (m) =>
-                m.startsWith(" ") ? ` @${f} ` : `@${f} `,
-              ),
-            })),
-          );
-        })
-        .catch(() => {
-          if (!cancelled) setSuggestions([]);
-        });
+      const timer = setTimeout(() => {
+        void ipc
+          .listWorkspaceFiles(thread.cwd, q, 8)
+          .then((files) => {
+            if (cancelled) return;
+            setSuggestions(
+              files.map((f) => ({
+                label: `@${f}`,
+                desc: "file",
+                insert: draft.replace(/(?:^|\s)@([^\s]*)$/, (m) =>
+                  m.startsWith(" ") ? ` @${f} ` : `@${f} `,
+                ),
+              })),
+            );
+          })
+          .catch(() => {
+            if (!cancelled) setSuggestions([]);
+          });
+      }, 150);
       return () => {
         cancelled = true;
+        clearTimeout(timer);
       };
     }
 

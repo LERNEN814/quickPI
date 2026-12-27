@@ -27,6 +27,7 @@ export function UpdateCenterPopover() {
     running,
     logs,
     blockedWarning,
+    lastResult,
     checkOutdated,
     runUpdate,
     installPackage,
@@ -206,6 +207,7 @@ export function UpdateCenterPopover() {
                         void runUpdate(
                           { kind: "single_package", source: pkg.source },
                           false,
+                          pkg.scope === "project" ? activeCwd : null,
                         )
                       }
                       className="px-1.5 py-0.5 rounded bg-white/6 hover:bg-white/14 text-sky-300 cursor-pointer disabled:opacity-40"
@@ -257,6 +259,28 @@ export function UpdateCenterPopover() {
             </button>
           </div>
         </div>
+
+        {/* Failure Error Banner + Copy Error (Spec 6.3) */}
+        {lastResult?.status === "failed" && lastResult.error && (
+          <div className="rounded-xl border border-rose-400/40 bg-rose-500/10 p-3 space-y-2 text-xs">
+            <div className="text-rose-200 font-mono-code break-words">
+              {lastResult.error}
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() =>
+                  void navigator.clipboard?.writeText(
+                    [lastResult.error, ...logs.map((l) => l.line)].join("\n"),
+                  )
+                }
+                className="px-2.5 py-1 rounded-md border border-rose-400/35 bg-rose-500/15 hover:bg-rose-500/25 text-rose-100 cursor-pointer"
+              >
+                Copy Error
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Live Streamed Output Console */}
         {logs.length > 0 && (

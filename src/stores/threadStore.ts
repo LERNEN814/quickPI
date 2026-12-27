@@ -65,7 +65,12 @@ interface ThreadStore {
     opts?: { useWorktree?: boolean; slug?: string; forkFrom?: string },
   ) => Promise<string | null>;
   selectThread: (threadId: string) => void;
-  ensureAttached: (threadId: string) => Promise<boolean>;
+  ensureAttached: (
+    threadId: string,
+    extraOpts?: { forkFrom?: string },
+  ) => Promise<boolean>;
+  detachThread: (threadId: string) => void;
+  markWorktreeRemoved: (threadId: string) => void;
   sendPrompt: (
     threadId: string,
     message: string,
@@ -136,6 +141,13 @@ function makeBlankThread(
   };
 }
 
+export function normalizeSessionKey(path: string | null | undefined): string {
+  if (!path) return "";
+  return path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+}
+
+const inFlightAttach = new Map<string, Promise<boolean>>();
+
 export const useThreadStore = create<ThreadStore>((set, get) => ({
   threads: {},
   activeThreadId: null,
@@ -146,8 +158,54 @@ export const useThreadStore = create<ThreadStore>((set, get) => ({
     void get().refreshChanges(threadId);
   },
 
+  detachThread: (threadId) =>
+    set((s) => {
+      const t = s.threads[threadId];
+      if (!t) return s;
+      return {
+        threads: {
+          ...s.threads,
+          [threadId]: {
+            ...t,
+            attached: false,
+            stream: { ...t.stream, isStreaming: false, streamingMessage: null },
+          },
+        },
+      };
+    }),
+
+  markWorktreeRemoved: (threadId) =>
+    set((s) => {
+      const t = s.threads[threadId];
+      if (!t) return s;
+      return {
+        threads: {
+          ...s.threads,
+          [threadId]: {
+            ...t,
+            attached: false,
+            worktreeMissing: true,
+            changes: null,
+            stream: {
+              ...t.stream,
+              isStreaming: false,
+              streamingMessage: null,
+              pendingDialogs: [],
+            },
+          },
+        },
+      };
+    }),
+
   openHistoricalSession: async (summary) => {
-    const existing = get().threads[summary.id];
+    const byId = get().threads[summary.id];
+    const targetFileKey = normalizeSessionKey(summary.sessionFile);
+    const byFile = targetFileKey
+      ? Object.values(get().threads).find(
+          (t) => normalizeSessionKey(t.sessionFile) === targetFileKey,
+        )
+      : undefined;
+    const existing = byId ?? byFile;
     if (existing) {
       set({ activeThreadId: existing.id });
       void get().refreshChanges(existing.id);
@@ -198,86 +256,88 @@ export const useThreadStore = create<ThreadStore>((set, get) => ({
       activeThreadId: id,
     }));
 
-    const attached = await get().ensureAttached(id);
+    // Spawn once directly with forkFrom so trustOverride is never dropped and Pi never double-spawns
+    const attached = await get().ensureAttached(id, { forkFrom: opts?.forkFrom });
     if (!attached) return null;
-
-    if (opts?.forkFrom) {
-      await ipc.threadClose(id);
-      await ipc.threadStart({
-        threadId: id,
-        cwd: targetCwd,
-        forkFrom: opts.forkFrom,
-      });
-      await hydrateLiveMetadata(id, set, get);
-    }
 
     void get().refreshChanges(id);
     return id;
   },
 
-  ensureAttached: async (threadId) => {
-    const thread = get().threads[threadId];
-    if (!thread || thread.worktreeMissing) return false;
-    if (thread.attached && !thread.workerExited) return true;
+  ensureAttached: async (threadId, extraOpts) => {
+    const existingFlight = inFlightAttach.get(threadId);
+    if (existingFlight) return existingFlight;
 
-    // External writer guard: reload entries if file changed externally while idle
-    if (thread.sessionFile) {
-      try {
-        const snap = await ipc.readSessionEntries(thread.sessionFile);
-        if (snap.mtimeMs > thread.lastMtimeMs) {
-          set((s) => ({
-            threads: {
-              ...s.threads,
-              [threadId]: {
-                ...s.threads[threadId],
-                lastMtimeMs: snap.mtimeMs,
-                stream: createInitialStreamState(snap.entries),
+    const task = (async (): Promise<boolean> => {
+      const thread = get().threads[threadId];
+      if (!thread || thread.worktreeMissing) return false;
+      if (thread.attached && !thread.workerExited) return true;
+
+      // External writer guard: reload entries if file changed externally while idle
+      if (thread.sessionFile) {
+        try {
+          const snap = await ipc.readSessionEntries(thread.sessionFile);
+          if (snap.mtimeMs > thread.lastMtimeMs) {
+            set((s) => ({
+              threads: {
+                ...s.threads,
+                [threadId]: {
+                  ...s.threads[threadId],
+                  lastMtimeMs: snap.mtimeMs,
+                  stream: createInitialStreamState(snap.entries),
+                },
               },
-            },
-          }));
+            }));
+          }
+        } catch {
+          // Ignore if session file not yet created
         }
-      } catch {
-        // Ignore if session file not yet created
       }
-    }
 
-    // QuickPI-owned Project Trust gate (strictly zero writes to ~/.pi/agent/trust.json)
-    let trustOverride: boolean | null = null;
-    const trustCheck = await ipc.checkProjectTrust(thread.cwd);
-    if (trustCheck.status === "needs_prompt") {
-      const choice = await new Promise<{ approved: boolean; remember: boolean } | null>(
-        (resolve) => {
-          set({ pendingTrust: { cwd: thread.cwd, check: trustCheck, resolve } });
+      // QuickPI-owned Project Trust gate (strictly zero writes to ~/.pi/agent/trust.json)
+      let trustOverride: boolean | null = null;
+      const trustCheck = await ipc.checkProjectTrust(thread.cwd);
+      if (trustCheck.status === "needs_prompt") {
+        const choice = await new Promise<{ approved: boolean; remember: boolean } | null>(
+          (resolve) => {
+            set({ pendingTrust: { cwd: thread.cwd, check: trustCheck, resolve } });
+          },
+        );
+        if (!choice) return false;
+        trustOverride = choice.approved;
+        if (choice.remember) {
+          await ipc.saveProjectTrust(thread.cwd, choice.approved);
+        }
+      }
+
+      await ipc.threadStart({
+        threadId,
+        cwd: thread.cwd,
+        sessionFile: extraOpts?.forkFrom ? null : thread.sessionFile,
+        forkFrom: extraOpts?.forkFrom ?? null,
+        trustOverride,
+      });
+
+      set((s) => ({
+        threads: {
+          ...s.threads,
+          [threadId]: {
+            ...s.threads[threadId],
+            attached: true,
+            workerExited: null,
+            needsRestartAfterUpdate: false,
+          },
         },
-      );
-      if (!choice) return false;
-      trustOverride = choice.approved;
-      if (choice.remember) {
-        await ipc.saveProjectTrust(thread.cwd, choice.approved);
-      }
-    }
+      }));
 
-    await ipc.threadStart({
-      threadId,
-      cwd: thread.cwd,
-      sessionFile: thread.sessionFile,
-      trustOverride,
+      await hydrateLiveMetadata(threadId, set, get, Boolean(extraOpts?.forkFrom));
+      return true;
+    })().finally(() => {
+      inFlightAttach.delete(threadId);
     });
 
-    set((s) => ({
-      threads: {
-        ...s.threads,
-        [threadId]: {
-          ...s.threads[threadId],
-          attached: true,
-          workerExited: null,
-          needsRestartAfterUpdate: false,
-        },
-      },
-    }));
-
-    await hydrateLiveMetadata(threadId, set, get);
-    return true;
+    inFlightAttach.set(threadId, task);
+    return task;
   },
 
   sendPrompt: async (threadId, message, images, streamingBehavior) => {
@@ -466,7 +526,8 @@ export const useThreadStore = create<ThreadStore>((set, get) => ({
       { type: "fork", entryId },
     );
     if (res.success && !res.data?.cancelled) {
-      await hydrateLiveMetadata(threadId, set, get);
+      await hydrateLiveMetadata(threadId, set, get, true);
+      await get().refreshTree(threadId);
       if (res.data?.text) {
         get().setDraft(threadId, res.data.text);
       }
@@ -480,7 +541,8 @@ export const useThreadStore = create<ThreadStore>((set, get) => ({
       type: "clone",
     });
     if (res.success && !res.data?.cancelled) {
-      await hydrateLiveMetadata(threadId, set, get);
+      await hydrateLiveMetadata(threadId, set, get, true);
+      await get().refreshTree(threadId);
     }
   },
 
@@ -596,7 +658,12 @@ export const useThreadStore = create<ThreadStore>((set, get) => ({
             ...t,
             attached: false,
             workerExited: { exitCode, stderrTail },
-            stream: { ...t.stream, isStreaming: false, streamingMessage: null },
+            stream: {
+              ...t.stream,
+              isStreaming: false,
+              streamingMessage: null,
+              pendingDialogs: [],
+            },
           },
         },
       };
@@ -637,6 +704,7 @@ async function hydrateLiveMetadata(
   threadId: string,
   set: (fn: (s: ThreadStore) => Partial<ThreadStore>) => void,
   get: () => ThreadStore,
+  forceReloadMessages = false,
 ) {
   const [stateRes, modelsRes, levelsRes, cmdsRes, statsRes] = await Promise.all([
     ipc.threadSendRpc<{
@@ -687,13 +755,13 @@ async function hydrateLiveMetadata(
     };
   });
 
-  // Ensure historical messages stay synced when reconnecting
+  // Ensure historical or forked/cloned messages stay synced
   const t = get().threads[threadId];
-  if (t && t.stream.messages.length === 0) {
+  if (t && (forceReloadMessages || t.stream.messages.length === 0)) {
     const msgs = await ipc
       .threadSendRpc<{ messages: unknown[] }>(threadId, { type: "get_messages" })
       .catch(() => null);
-    if (msgs?.success && Array.isArray(msgs.data?.messages) && msgs.data.messages.length > 0) {
+    if (msgs?.success && Array.isArray(msgs.data?.messages)) {
       set((s) => ({
         threads: {
           ...s.threads,

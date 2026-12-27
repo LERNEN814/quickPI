@@ -34,33 +34,32 @@ function defaultIsProtocolRegistered(): boolean {
 
 async function defaultOpenUri(uri: string): Promise<boolean> {
   return new Promise((resolve) => {
-    try {
-      if (process.platform === "win32") {
-        // Use rundll32 url.dll,FileProtocolHandler so '&' in query params is never interpreted by cmd.exe
-        const child = spawn("rundll32", ["url.dll,FileProtocolHandler", uri], {
-          detached: true,
-          stdio: "ignore",
-          windowsHide: true,
-        });
-        child.on("error", () => resolve(false));
-        child.unref();
-        resolve(true);
-      } else if (process.platform === "darwin") {
-        const child = spawn("open", [uri], { detached: true, stdio: "ignore" });
-        child.on("error", () => resolve(false));
-        child.unref();
-        resolve(true);
-      } else {
-        const child = spawn("xdg-open", [uri], {
-          detached: true,
-          stdio: "ignore",
-        });
-        child.on("error", () => resolve(false));
-        child.unref();
-        resolve(true);
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (!settled) {
+        settled = true;
+        resolve(ok);
       }
+    };
+    try {
+      const [cmd, args] =
+        process.platform === "win32"
+          ? ["rundll32", ["url.dll,FileProtocolHandler", uri]]
+          : process.platform === "darwin"
+            ? ["open", [uri]]
+            : ["xdg-open", [uri]];
+      const child = spawn(cmd, args, {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.once("error", () => finish(false));
+      child.once("spawn", () => {
+        child.unref();
+        finish(true);
+      });
     } catch {
-      resolve(false);
+      finish(false);
     }
   });
 }

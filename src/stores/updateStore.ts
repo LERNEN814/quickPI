@@ -24,6 +24,7 @@ interface UpdateStore {
   runUpdate: (
     target: UpdateTarget,
     forceWhileStreaming?: boolean,
+    cwd?: string | null,
   ) => Promise<UpdateRunResult>;
   installPackage: (source: string, local: boolean, cwd?: string | null) => Promise<void>;
   removePackage: (source: string, local: boolean, cwd?: string | null) => Promise<void>;
@@ -59,10 +60,14 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
     }
   },
 
-  runUpdate: async (target, forceWhileStreaming = false) => {
+  runUpdate: async (target, forceWhileStreaming = false, cwd = null) => {
     set({ running: true, blockedWarning: null, logs: [] });
     try {
-      const result = await ipc.updateRunCommand(target, forceWhileStreaming);
+      const result = await ipc.updateRunCommand(
+        target,
+        forceWhileStreaming,
+        cwd,
+      );
       if (result.status === "blocked_by_active_runs") {
         set({
           running: false,
@@ -102,22 +107,70 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
   },
 
   installPackage: async (source, local, cwd = null) => {
-    set({ running: true, logs: [] });
+    set({ running: true, logs: [], lastResult: null });
     try {
-      await ipc.pkgInstall(source, local, cwd);
+      const code = await ipc.pkgInstall(source, local, cwd);
+      if (code !== 0) {
+        set({
+          lastResult: {
+            status: "failed",
+            exitCode: code,
+            streamingThreadIds: [],
+            restartedIdleThreads: [],
+            busyThreadsNeedingRestart: [],
+            error: `pi install ${source} exited with code ${code ?? "unknown"}`,
+          },
+        });
+        return;
+      }
       await get().refreshPackages(cwd);
       void get().checkOutdated(true);
+    } catch (err) {
+      set({
+        lastResult: {
+          status: "failed",
+          exitCode: null,
+          streamingThreadIds: [],
+          restartedIdleThreads: [],
+          busyThreadsNeedingRestart: [],
+          error: String(err),
+        },
+      });
     } finally {
       set({ running: false });
     }
   },
 
   removePackage: async (source, local, cwd = null) => {
-    set({ running: true, logs: [] });
+    set({ running: true, logs: [], lastResult: null });
     try {
-      await ipc.pkgRemove(source, local, cwd);
+      const code = await ipc.pkgRemove(source, local, cwd);
+      if (code !== 0) {
+        set({
+          lastResult: {
+            status: "failed",
+            exitCode: code,
+            streamingThreadIds: [],
+            restartedIdleThreads: [],
+            busyThreadsNeedingRestart: [],
+            error: `pi remove ${source} exited with code ${code ?? "unknown"}`,
+          },
+        });
+        return;
+      }
       await get().refreshPackages(cwd);
       void get().checkOutdated(true);
+    } catch (err) {
+      set({
+        lastResult: {
+          status: "failed",
+          exitCode: null,
+          streamingThreadIds: [],
+          restartedIdleThreads: [],
+          busyThreadsNeedingRestart: [],
+          error: String(err),
+        },
+      });
     } finally {
       set({ running: false });
     }

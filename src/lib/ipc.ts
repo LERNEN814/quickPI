@@ -63,8 +63,16 @@ export const ipc = {
 
   updateCheckOutdated: (force: boolean) =>
     invoke<OutdatedStatus>("update_check_outdated", { force }),
-  updateRunCommand: (target: UpdateTarget, forceWhileStreaming: boolean) =>
-    invoke<UpdateRunResult>("update_run_command", { target, forceWhileStreaming }),
+  updateRunCommand: (
+    target: UpdateTarget,
+    forceWhileStreaming: boolean,
+    cwd?: string | null,
+  ) =>
+    invoke<UpdateRunResult>("update_run_command", {
+      target,
+      forceWhileStreaming,
+      cwd: cwd ?? null,
+    }),
   pkgList: (projectCwd?: string | null) =>
     invoke<InstalledPackage[]>("pkg_list", { projectCwd: projectCwd ?? null }),
   pkgInstall: (source: string, local: boolean, cwd?: string | null) =>
@@ -86,6 +94,7 @@ export const ipc = {
 
   installCliBridge: () => invoke<void>("install_cli_bridge"),
   uninstallCliBridge: () => invoke<void>("uninstall_cli_bridge"),
+  takePendingHandoff: () => invoke<HandoffPayload | null>("take_pending_handoff"),
   quitApp: (force: boolean) => invoke<string[]>("quit_app", { force }),
 };
 

@@ -201,9 +201,10 @@ fn parse_session_summary(
             (cwd.clone(), None, None, missing, None)
         };
 
-    let display_title = explicit_name
-        .or(title)
-        .unwrap_or_else(|| format!("Session {}", &id[..id.len().min(8)]));
+    let display_title = explicit_name.or(title).unwrap_or_else(|| {
+        let short: String = id.chars().take(8).collect();
+        format!("Session {short}")
+    });
 
     Some(SessionSummary {
         id,
@@ -418,12 +419,8 @@ where
 
     if agent_dir.exists() {
         watcher
-            .watch(&agent_dir, RecursiveMode::NonRecursive)
+            .watch(&agent_dir, RecursiveMode::Recursive)
             .map_err(|e| format!("Failed to watch agent_dir: {e}"))?;
-    }
-    let sessions_dir = agent_dir.join("sessions");
-    if sessions_dir.exists() {
-        let _ = watcher.watch(&sessions_dir, RecursiveMode::Recursive);
     }
 
     Ok(watcher)
@@ -525,5 +522,25 @@ mod tests {
             snap.parent_repo_path.as_deref(),
             Some(parent_repo.to_string_lossy().as_ref())
         );
+    }
+
+    #[test]
+    fn test_multibyte_utf8_session_id_does_not_panic() {
+        let tmp = tempdir().unwrap();
+        let sess_dir = tmp.path().join("sessions").join("--utf8--");
+        fs::create_dir_all(&sess_dir).unwrap();
+        let cwd = tmp.path().join("proj");
+        fs::create_dir_all(&cwd).unwrap();
+        let cwd_json = serde_json::to_string(&cwd.to_string_lossy().to_string()).unwrap();
+        let f = sess_dir.join("2026-12-27_mb.jsonl");
+        fs::write(
+            &f,
+            format!("{{\"type\":\"session\",\"version\":3,\"id\":\"星轨测试会话编号\",\"timestamp\":\"2026-12-27T12:00:00Z\",\"cwd\":{cwd_json}}}\n"),
+        )
+        .unwrap();
+
+        let projects = scan_projects_and_sessions(&tmp.path().join("sessions"), &[], &HashMap::new());
+        assert_eq!(projects.len(), 1);
+        assert!(projects[0].sessions[0].title.starts_with("Session 星轨测试会话编号"));
     }
 }

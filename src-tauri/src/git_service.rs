@@ -109,8 +109,9 @@ pub fn get_changes(
     let branch = run_git(cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
         .ok()
         .map(|s| s.trim().to_string());
-    let porcelain = run_git(cwd, &["status", "--porcelain"]).unwrap_or_default();
-    let dirty_working_tree = !porcelain.trim().is_empty();
+    let porcelain_z = run_git(cwd, &["-c", "core.quotepath=false", "status", "--porcelain", "-z"])
+        .unwrap_or_default();
+    let dirty_working_tree = !porcelain_z.is_empty();
 
     let mut files: BTreeMap<String, GitChangeFile> = BTreeMap::new();
 
@@ -144,13 +145,19 @@ pub fn get_changes(
         }
     }
 
-    // Include untracked files and porcelain status flags
-    for line in porcelain.lines() {
-        if line.len() < 4 {
+    // Include untracked files and porcelain -z records (handles renames & UTF-8 filenames cleanly)
+    let mut records = porcelain_z.split('\0').peekable();
+    while let Some(rec) = records.next() {
+        if rec.len() < 4 {
             continue;
         }
-        let code = &line[..2];
-        let raw_path = line[3..].trim().trim_matches('"').to_string();
+        let code = &rec[..2];
+        let raw_path = rec[3..].to_string();
+        let is_rename_or_copy = code.contains('R') || code.contains('C');
+        if is_rename_or_copy {
+            // In `status --porcelain -z`, the next NUL token is the original source path
+            let _orig = records.next();
+        }
         if code == "??" {
             let line_count = fs::read_to_string(cwd.join(&raw_path))
                 .map(|c| c.lines().count())
@@ -162,7 +169,9 @@ pub fn get_changes(
                 deletions: 0,
             });
         } else if !files.contains_key(&raw_path) {
-            let status = if code.contains('D') {
+            let status = if is_rename_or_copy {
+                "renamed"
+            } else if code.contains('D') {
                 "deleted"
             } else if code.contains('A') {
                 "added"
@@ -203,11 +212,21 @@ pub fn get_file_diff(
     file_path: &str,
     base_sha: Option<&str>,
 ) -> Result<String, String> {
+    let rel = Path::new(file_path);
+    if rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::Prefix(_)))
+    {
+        return Err(format!("Refusing path outside repository: {file_path}"));
+    }
+
     let diff = if let Some(base) = base_sha {
-        run_git(cwd, &["diff", base, "--", file_path]).unwrap_or_default()
+        run_git(cwd, &["-c", "core.quotepath=false", "diff", base, "--", file_path])
+            .unwrap_or_default()
     } else {
-        run_git(cwd, &["diff", "HEAD", "--", file_path])
-            .or_else(|_| run_git(cwd, &["diff", "--", file_path]))
+        run_git(cwd, &["-c", "core.quotepath=false", "diff", "HEAD", "--", file_path])
+            .or_else(|_| run_git(cwd, &["-c", "core.quotepath=false", "diff", "--", file_path]))
             .unwrap_or_default()
     };
 
@@ -215,12 +234,22 @@ pub fn get_file_diff(
         return Ok(diff);
     }
 
-    // Untracked file preview formatted like a unified diff
-    let full = cwd.join(file_path);
+    // Untracked file preview formatted like a unified diff (strictly confined inside cwd)
+    let canon_cwd = fs::canonicalize(cwd)
+        .map_err(|e| format!("Failed to canonicalize cwd {}: {e}", cwd.display()))?;
+    let full = cwd.join(rel);
     if full.is_file() {
-        let content = fs::read_to_string(&full)
-            .map_err(|e| format!("Failed to read file {}: {e}", full.display()))?;
-        let mut out = format!("--- /dev/null\n+++ b/{file_path}\n@@ -0,0 +1,{} @@\n", content.lines().count());
+        let canon_full = fs::canonicalize(&full)
+            .map_err(|e| format!("Failed to canonicalize file {}: {e}", full.display()))?;
+        if !canon_full.starts_with(&canon_cwd) {
+            return Err(format!("Refusing file outside repository: {file_path}"));
+        }
+        let content = fs::read_to_string(&canon_full)
+            .map_err(|e| format!("Failed to read file {}: {e}", canon_full.display()))?;
+        let mut out = format!(
+            "--- /dev/null\n+++ b/{file_path}\n@@ -0,0 +1,{} @@\n",
+            content.lines().count()
+        );
         for line in content.lines().take(500) {
             out.push('+');
             out.push_str(line);
@@ -473,5 +502,44 @@ mod tests {
             .output()
             .unwrap();
         assert!(String::from_utf8_lossy(&branches.stdout).contains(&meta.branch));
+    }
+
+    #[test]
+    fn test_get_file_diff_blocks_path_traversal_and_absolute_paths() {
+        let tmp = tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let secret = tmp.path().join("secret.txt");
+        fs::write(&secret, "TOP_SECRET_TOKEN").unwrap();
+
+        let err_rel = get_file_diff(&repo, "../secret.txt", None);
+        assert!(err_rel.is_err(), "relative traversal must be rejected");
+
+        let err_abs = get_file_diff(&repo, secret.to_str().unwrap(), None);
+        assert!(err_abs.is_err(), "absolute path outside cwd must be rejected");
+    }
+
+    #[test]
+    fn test_get_changes_handles_renamed_and_utf8_filenames() {
+        let tmp = tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Test"]);
+        git(&repo, &["config", "user.email", "test@local"]);
+        fs::write(repo.join("old.txt"), "hello\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-m", "init"]);
+
+        git(&repo, &["mv", "old.txt", "new.txt"]);
+        fs::write(repo.join("星轨.md"), "line1\nline2\n").unwrap();
+
+        let summary = get_changes(&repo, None).unwrap();
+        let paths: Vec<&str> = summary.files.iter().map(|f| f.path.as_str()).collect();
+        assert!(paths.contains(&"new.txt"), "renamed target should be new.txt, got {:?}", paths);
+        assert!(!paths.iter().any(|p| p.contains(" -> ")), "must not leave raw 'old -> new'");
+        let utf8_file = summary.files.iter().find(|f| f.path == "星轨.md");
+        assert!(utf8_file.is_some(), "UTF-8 filename must not be octal-escaped: {:?}", paths);
+        assert_eq!(utf8_file.unwrap().additions, 2);
     }
 }
