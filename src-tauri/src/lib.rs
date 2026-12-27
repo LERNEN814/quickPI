@@ -1,6 +1,8 @@
 pub mod config_store;
 pub mod job_object;
 pub mod pi_resolver;
+pub mod session_store;
+pub mod trust_service;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
