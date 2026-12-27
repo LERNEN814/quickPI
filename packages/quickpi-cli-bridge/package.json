@@ -1,0 +1,13 @@
+{
+  "name": "quickpi-cli-bridge",
+  "version": "0.1.0",
+  "description": "Decoupled /quickpi command for handing off terminal Pi sessions to quickPI desktop",
+  "type": "module",
+  "keywords": ["pi-package"],
+  "pi": {
+    "extensions": ["./extensions/quickpi.ts"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}
