@@ -1,9 +1,11 @@
 import { useEffect } from "react";
+import { Composer } from "./components/composer/Composer";
 import { OnboardingView } from "./components/layout/OnboardingView";
 import { Sidebar } from "./components/layout/Sidebar";
 import { Titlebar } from "./components/layout/Titlebar";
 import { ParticleCanvas } from "./components/particles/ParticleCanvas";
 import { PARTICLE_PRESETS } from "./components/particles/presets";
+import { Timeline } from "./components/stream/Timeline";
 import { onHostEvent } from "./lib/ipc";
 import { deriveAgentVisualState } from "./lib/streamReconstructor";
 import { useSettingsStore } from "./stores/settingsStore";
@@ -12,13 +14,26 @@ import { useUpdateStore } from "./stores/updateStore";
 import { useWorkspaceStore } from "./stores/workspaceStore";
 
 export default function App() {
-  const { config, piStatus, loaded, hydrate } = useSettingsStore();
+  const { config, piStatus, loaded, hydrate, toggleTerminal } =
+    useSettingsStore();
   const refreshWorkspace = useWorkspaceStore((s) => s.refresh);
-  const activeThreadId = useThreadStore((s) => s.activeThreadId);
-  const activeThread = useThreadStore((s) =>
-    activeThreadId ? s.threads[activeThreadId] : null,
-  );
+  const {
+    threads,
+    activeThreadId,
+    setDraft,
+    sendPrompt,
+    runDirectBash,
+    clearQueueAndAbort,
+    respondExtensionUi,
+    setModel,
+    setThinkingLevel,
+    compactSession,
+    forkMissingWorktreeToParent,
+    reconnectExitedWorker,
+  } = useThreadStore();
   const { checkOutdated, refreshPackages } = useUpdateStore();
+
+  const activeThread = activeThreadId ? threads[activeThreadId] : null;
 
   useEffect(() => {
     void (async () => {
@@ -85,10 +100,54 @@ export default function App() {
         ) : (
           <div className="flex flex-1 min-h-0 relative">
             <Sidebar />
-            <main className="flex-1 flex flex-col min-w-0 items-center justify-center text-xs text-slate-400 font-mono-code">
-              {activeThread
-                ? `Active thread: ${activeThread.title}`
-                : "Select a session or click + New Agent Thread (Ctrl+N)"}
+            <main className="flex-1 flex flex-col min-w-0 min-h-0">
+              {activeThread ? (
+                <>
+                  <Timeline
+                    thread={activeThread}
+                    onRespondExtUi={(resp) =>
+                      void respondExtensionUi(activeThread.id, resp)
+                    }
+                    onForkToParent={() =>
+                      void forkMissingWorktreeToParent(activeThread.id)
+                    }
+                    onReconnect={() => void reconnectExitedWorker(activeThread.id)}
+                  />
+                  <Composer
+                    thread={activeThread}
+                    onDraftChange={(d) => setDraft(activeThread.id, d)}
+                    onSendPrompt={(msg, imgs, beh) =>
+                      void sendPrompt(activeThread.id, msg, imgs, beh)
+                    }
+                    onRunBash={(cmd, exc) =>
+                      void runDirectBash(activeThread.id, cmd, exc)
+                    }
+                    onClearQueueAndAbort={() =>
+                      void clearQueueAndAbort(activeThread.id)
+                    }
+                    onSelectModel={(prov, mid) =>
+                      void setModel(activeThread.id, prov, mid)
+                    }
+                    onSelectThinking={(lvl) =>
+                      void setThinkingLevel(activeThread.id, lvl)
+                    }
+                    onCompact={(inst) =>
+                      void compactSession(activeThread.id, inst)
+                    }
+                    onToggleTerminal={toggleTerminal}
+                  />
+                </>
+              ) : (
+                <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
+                  <div className="font-mono-code text-xs uppercase tracking-[0.2em] text-sky-300/80">
+                    quickPI · Agentic Development Environment
+                  </div>
+                  <p className="text-sm text-slate-300 max-w-md">
+                    Pick a historical Pi session from the sidebar or start a new
+                    agent thread (<span className="font-mono-code text-sky-300">Ctrl+N</span>).
+                  </p>
+                </div>
+              )}
             </main>
           </div>
         )}
