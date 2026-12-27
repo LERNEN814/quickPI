@@ -1,6 +1,7 @@
 pub mod config_store;
 pub mod job_object;
 pub mod pi_resolver;
+pub mod rpc_manager;
 pub mod session_store;
 pub mod trust_service;
 
