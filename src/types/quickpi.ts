@@ -1,0 +1,168 @@
+import type { SessionEntry } from "./pi";
+
+export type ParticlePreset = "constellation" | "telemetry" | "pulse" | "off";
+
+export type AgentVisualState = "idle" | "thinking" | "tool_running" | "error";
+
+export interface WorktreeMeta {
+  worktreePath: string;
+  parentRepoPath: string;
+  branch: string;
+  baseSha: string;
+  baseRef: string;
+  createdAt: string;
+}
+
+export interface OutdatedPackageInfo {
+  name: string;
+  source: string;
+  installedVersion: string | null;
+  latestVersion: string | null;
+  outdated: boolean;
+}
+
+export interface OutdatedStatus {
+  checkedAtMs: number;
+  offline: boolean;
+  piInstalledVersion: string | null;
+  piLatestVersion: string | null;
+  piOutdated: boolean;
+  packages: OutdatedPackageInfo[];
+  totalOutdatedCount: number;
+}
+
+export interface AppConfig {
+  particlePreset: ParticlePreset;
+  piExecutablePath: string | null;
+  pinnedProjects: string[];
+  projectTrust: Record<string, boolean>;
+  worktrees: Record<string, WorktreeMeta>;
+  defaultWorktreeEnabled: boolean;
+  lastOutdatedCheckMs: number | null;
+  cachedOutdated: OutdatedStatus | null;
+  reducedMotionOverride: boolean | null;
+}
+
+export const DEFAULT_APP_CONFIG: AppConfig = {
+  particlePreset: "constellation",
+  piExecutablePath: null,
+  pinnedProjects: [],
+  projectTrust: {},
+  worktrees: {},
+  defaultWorktreeEnabled: false,
+  lastOutdatedCheckMs: null,
+  cachedOutdated: null,
+  reducedMotionOverride: null,
+};
+
+export interface PiStatus {
+  found: boolean;
+  version: string | null;
+  programPath: string | null;
+  source: "override" | "env" | "managed" | "path" | "missing";
+  agentDir: string;
+  bridgeInstalled: boolean;
+  error: string | null;
+}
+
+export interface SessionSummary {
+  id: string;
+  sessionFile: string;
+  cwd: string;
+  projectKey: string;
+  title: string;
+  timestamp: string;
+  mtimeMs: number;
+  messageCount: number;
+  worktreeBranch: string | null;
+  worktreePath: string | null;
+  worktreeMissing: boolean;
+  parentRepoPath: string | null;
+}
+
+export interface ProjectSummary {
+  cwd: string;
+  name: string;
+  pinned: boolean;
+  isGitRepo: boolean;
+  sessions: SessionSummary[];
+}
+
+export interface SessionSnapshot {
+  sessionId: string;
+  sessionFile: string;
+  cwd: string;
+  mtimeMs: number;
+  fileSize: number;
+  entries: SessionEntry[];
+  worktreeMissing: boolean;
+  parentRepoPath: string | null;
+}
+
+export type TrustEvaluationStatus =
+  | "no_protected_resources"
+  | "approved"
+  | "denied"
+  | "needs_prompt";
+
+export interface TrustCheckResult {
+  status: TrustEvaluationStatus;
+  canonicalPath: string;
+  source: string | null;
+  resources: string[];
+}
+
+export interface GitChangeFile {
+  path: string;
+  status: "modified" | "added" | "deleted" | "renamed" | "untracked";
+  additions: number;
+  deletions: number;
+}
+
+export interface GitChangesSummary {
+  isGitRepo: boolean;
+  branch: string | null;
+  isWorktree: boolean;
+  baseRef: string | null;
+  baseSha: string | null;
+  files: GitChangeFile[];
+  totalAdditions: number;
+  totalDeletions: number;
+  dirtyWorkingTree: boolean;
+}
+
+export interface InstalledPackage {
+  source: string;
+  name: string;
+  scope: "user" | "project";
+  installedVersion: string | null;
+  filtered: boolean;
+}
+
+export type UpdateTarget =
+  | { kind: "self_core" }
+  | { kind: "extensions" }
+  | { kind: "all" }
+  | { kind: "models" }
+  | { kind: "single_package"; source: string };
+
+export interface UpdateLogEvent {
+  runId: string;
+  stream: "stdout" | "stderr" | "system";
+  line: string;
+}
+
+export interface UpdateRunResult {
+  status: "completed" | "failed" | "blocked_by_active_runs";
+  exitCode: number | null;
+  streamingThreadIds: string[];
+  restartedIdleThreads: string[];
+  busyThreadsNeedingRestart: string[];
+  error: string | null;
+}
+
+export interface HandoffPayload {
+  cwd: string;
+  sessionFile: string | null;
+  newSession: boolean;
+}

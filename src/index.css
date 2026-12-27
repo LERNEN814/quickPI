@@ -1,0 +1,55 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --qp-bg: #070a11;
+  --qp-panel: rgba(9, 13, 22, 0.76);
+  --qp-panel-solid: #0a0f1b;
+  --qp-border: rgba(56, 189, 248, 0.18);
+  --qp-accent: #38bdf8;
+  --qp-secondary: #818cf8;
+  --qp-success: #34d399;
+  --qp-warning: #f59e0b;
+  --qp-error: #f43f5e;
+  --qp-text: #e6edf7;
+  --qp-muted: #8b9bb4;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--qp-bg);
+  color: var(--qp-text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", system-ui, sans-serif;
+}
+
+.font-mono-code {
+  font-family: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}
+
+.qp-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.qp-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.qp-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.2);
+  border-radius: 999px;
+}
+.qp-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.35);
+}
+
+@keyframes qpPulseGlow {
+  0%, 100% { opacity: 0.45; transform: scale(1); }
+  50% { opacity: 0.95; transform: scale(1.08); }
+}
+
+.qp-pulse-glow {
+  animation: qpPulseGlow 2.2s ease-in-out infinite;
+}
