@@ -1,6 +1,8 @@
-import { useEffect } from "react";
+import { FileCode2, GitCommitHorizontal, GitCompareArrows } from "lucide-react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { Composer } from "./components/composer/Composer";
 import { OnboardingView } from "./components/layout/OnboardingView";
+import { ResizeHandle } from "./components/layout/ResizeHandle";
 import { Sidebar } from "./components/layout/Sidebar";
 import { TerminalDrawer } from "./components/layout/TerminalDrawer";
 import { Titlebar } from "./components/layout/Titlebar";
@@ -11,6 +13,7 @@ import { SettingsModal } from "./components/modals/SettingsModal";
 import { ParticleCanvas } from "./components/particles/ParticleCanvas";
 import { PARTICLE_PRESETS } from "./components/particles/presets";
 import { ChangesDrawer } from "./components/review/ChangesDrawer";
+import { FilesDrawer } from "./components/review/FilesDrawer";
 import { SessionTreeDrawer } from "./components/review/SessionTreeDrawer";
 import { Timeline } from "./components/stream/Timeline";
 import { UpdateCenterPopover } from "./components/updates/UpdateCenterPopover";
@@ -21,6 +24,7 @@ import { useSettingsStore } from "./stores/settingsStore";
 import { useThreadStore } from "./stores/threadStore";
 import { useUpdateStore } from "./stores/updateStore";
 import { useWorkspaceStore } from "./stores/workspaceStore";
+import type { RightPaneMode } from "./types/quickpi";
 
 export default function App() {
   const {
@@ -31,7 +35,12 @@ export default function App() {
     terminalOpen,
     hydrate,
     toggleRightDrawer,
+    openRightDrawer,
     closeRightDrawer,
+    toggleSidebarCollapsed,
+    setSidebarWidth,
+    setRightPaneWidth,
+    setTerminalHeight,
     toggleTerminal,
     setCommandPaletteOpen,
     setQuitConfirmThreads,
@@ -64,6 +73,12 @@ export default function App() {
   } = useThreadStore();
   const { checkOutdated, refreshPackages } = useUpdateStore();
 
+  // Keep ConPTY mounted once opened so collapsing the terminal never kills running shells
+  const [terminalMounted, setTerminalMounted] = useState(false);
+  useEffect(() => {
+    if (terminalOpen) setTerminalMounted(true);
+  }, [terminalOpen]);
+
   const activeThread = activeThreadId ? threads[activeThreadId] : null;
 
   useEffect(() => {
@@ -86,7 +101,9 @@ export default function App() {
           useWorkspaceStore.getState().projects[0]?.cwd;
         if (cwd) void useThreadStore.getState().createNewThread(cwd);
       },
+      onToggleSidebar: () => void toggleSidebarCollapsed(),
       onToggleChanges: () => toggleRightDrawer("review"),
+      onToggleFiles: () => toggleRightDrawer("files"),
       onToggleTree: () => {
         toggleRightDrawer("tree");
         const tid = useThreadStore.getState().activeThreadId;
@@ -101,12 +118,13 @@ export default function App() {
     });
   }, [
     setCommandPaletteOpen,
+    toggleSidebarCollapsed,
     toggleRightDrawer,
     toggleTerminal,
     setQuitConfirmThreads,
   ]);
 
-  // Refresh tree when opening tree drawer
+  // Refresh tree/changes when switching right pane tab or active thread
   useEffect(() => {
     if (rightDrawerMode === "tree" && activeThreadId) {
       void refreshTree(activeThreadId);
@@ -152,7 +170,6 @@ export default function App() {
       }),
     ];
 
-    // Pull any startup quickpi:// URI buffered before React mounted (zero 600ms sleep race)
     void ipc.takePendingHandoff().then((payload) => {
       if (payload) void handleHandoffPayload(payload);
     });
@@ -195,6 +212,20 @@ export default function App() {
     ? deriveAgentVisualState(activeThread.stream)
     : "idle";
 
+  const rootTokenStyle = {
+    backgroundColor: preset.bg,
+    "--qp-bg": preset.bg,
+    "--qp-panel": preset.panelBg,
+    "--qp-border": preset.border,
+    "--qp-accent": preset.accent,
+    "--qp-secondary": preset.secondary,
+  } as CSSProperties;
+
+  const rightPaneWidth = config.rightPaneWidth ?? 340;
+  const terminalHeight = config.terminalHeight ?? 224;
+  const terminalCwd =
+    activeThread?.cwd ?? selectedProjectCwd ?? projects[0]?.cwd ?? ".";
+
   const handleOpenExternalTerminal = async () => {
     if (!activeThread) return;
     if (
@@ -213,10 +244,16 @@ export default function App() {
     detachThread(activeThread.id);
   };
 
+  const rightTabs: Array<{ id: RightPaneMode; label: string; icon: typeof FileCode2 }> = [
+    { id: "review", label: "Changes", icon: GitCompareArrows },
+    { id: "files", label: "Files", icon: FileCode2 },
+    { id: "tree", label: "Tree", icon: GitCommitHorizontal },
+  ];
+
   return (
     <div
       className="relative h-screen w-screen flex flex-col overflow-hidden"
-      style={{ backgroundColor: preset.bg }}
+      style={rootTokenStyle}
     >
       <ParticleCanvas
         preset={config.particlePreset}
@@ -231,6 +268,23 @@ export default function App() {
         ) : (
           <div className="flex flex-1 min-h-0 relative">
             <Sidebar />
+            {!config.sidebarCollapsed && (
+              <ResizeHandle
+                direction="horizontal"
+                ariaLabel="Resize Sidebar"
+                onDelta={(dx) =>
+                  setSidebarWidth(
+                    (useSettingsStore.getState().config.sidebarWidth ?? 248) + dx,
+                  )
+                }
+                onResizeEnd={() =>
+                  setSidebarWidth(
+                    useSettingsStore.getState().config.sidebarWidth ?? 248,
+                    true,
+                  )
+                }
+              />
+            )}
 
             <main className="flex-1 flex flex-col min-w-0 min-h-0">
               {activeThread ? (
@@ -249,7 +303,7 @@ export default function App() {
                     thread={activeThread}
                     onDraftChange={(d) => setDraft(activeThread.id, d)}
                     onSendPrompt={(msg, imgs, beh) =>
-                      void sendPrompt(activeThread.id, msg, imgs, beh)
+                      sendPrompt(activeThread.id, msg, imgs, beh)
                     }
                     onRunBash={(cmd, exc) =>
                       void runDirectBash(activeThread.id, cmd, exc)
@@ -280,60 +334,147 @@ export default function App() {
                     <span className="font-mono-code text-sky-300">Ctrl+N</span>
                     ). Press{" "}
                     <span className="font-mono-code text-sky-300">Ctrl+K</span>{" "}
-                    for commands &amp; particle themes.
+                    to search across all sessions &amp; messages.
                   </p>
                 </div>
               )}
 
-              {terminalOpen && (activeThread || selectedProjectCwd || projects[0]) && (
-                <TerminalDrawer
-                  ptyId={activeThread?.id ?? "global-term"}
-                  cwd={
-                    activeThread?.cwd ??
-                    selectedProjectCwd ??
-                    projects[0]?.cwd ??
-                    "."
-                  }
-                  onOpenExternal={() => void handleOpenExternalTerminal()}
-                  onClose={toggleTerminal}
-                />
+              {terminalMounted && (activeThread || selectedProjectCwd || projects[0]) && (
+                <>
+                  {terminalOpen && (
+                    <ResizeHandle
+                      direction="vertical"
+                      ariaLabel="Resize Terminal Pane"
+                      onDelta={(dy) =>
+                        setTerminalHeight(
+                          (useSettingsStore.getState().config.terminalHeight ??
+                            224) - dy,
+                        )
+                      }
+                      onResizeEnd={() =>
+                        setTerminalHeight(
+                          useSettingsStore.getState().config.terminalHeight ??
+                            224,
+                          true,
+                        )
+                      }
+                    />
+                  )}
+                  <TerminalDrawer
+                    ptyId={activeThread?.id ?? "global-term"}
+                    cwd={terminalCwd}
+                    visible={terminalOpen}
+                    height={terminalHeight}
+                    onOpenExternal={() => void handleOpenExternalTerminal()}
+                    onClose={toggleTerminal}
+                  />
+                </>
               )}
             </main>
 
-            {activeThread && rightDrawerMode === "review" && (
-              <ChangesDrawer
-                cwd={activeThread.cwd}
-                changes={activeThread.changes}
-                onClose={closeRightDrawer}
-                onRefresh={() => void refreshChanges(activeThread.id)}
-                onAskAiCommitMerge={() => {
-                  const prompt = activeThread.worktreeBranch
-                    ? `Review our changes on ${activeThread.worktreeBranch}, commit them cleanly, and merge back into ${activeThread.changes?.baseRef ?? "main"}.`
-                    : "Review all current changes and commit them with a clear commit message.";
-                  setDraft(activeThread.id, prompt);
-                }}
-                onOpenTerminal={() => void handleOpenExternalTerminal()}
-                onRemoveWorktree={async (force, delBranch) => {
-                  // Close active RPC worker and any embedded PTY in this worktree first so Windows releases CWD locks
-                  if (activeThread.attached) {
-                    await ipc.threadClose(activeThread.id);
+            {/* Docked Resizable Tabbed Right Side Pane (Changes | Files | Tree) */}
+            {activeThread && rightDrawerMode && (
+              <>
+                <ResizeHandle
+                  direction="horizontal"
+                  ariaLabel="Resize Side Pane"
+                  onDelta={(dx) =>
+                    setRightPaneWidth(
+                      (useSettingsStore.getState().config.rightPaneWidth ??
+                        340) - dx,
+                    )
                   }
-                  await ipc.ptyKill(activeThread.id).catch(() => {});
-                  await ipc.gitRemoveWorktree(activeThread.cwd, force, delBranch);
-                  markWorktreeRemoved(activeThread.id);
-                  await refreshWorkspace();
-                }}
-              />
-            )}
+                  onResizeEnd={() =>
+                    setRightPaneWidth(
+                      useSettingsStore.getState().config.rightPaneWidth ?? 340,
+                      true,
+                    )
+                  }
+                />
+                <aside
+                  style={{ width: `${rightPaneWidth}px` }}
+                  className="shrink-0 border-l border-white/10 bg-[#080C16]/88 backdrop-blur-xl flex flex-col min-h-0 z-10"
+                >
+                  <div className="px-2 pt-1.5 border-b border-white/8 flex items-center gap-1 shrink-0">
+                    {rightTabs.map((tab) => {
+                      const Icon = tab.icon;
+                      const isActive = rightDrawerMode === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => openRightDrawer(tab.id)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-t-lg text-[11px] font-mono-code border-b-2 transition cursor-pointer ${
+                            isActive
+                              ? "border-sky-400 text-sky-100 bg-sky-500/10"
+                              : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-white/5"
+                          }`}
+                        >
+                          <Icon className="w-3 h-3" />
+                          <span>{tab.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
 
-            {activeThread && rightDrawerMode === "tree" && (
-              <SessionTreeDrawer
-                tree={activeThread.tree}
-                onClose={closeRightDrawer}
-                onRefresh={() => void refreshTree(activeThread.id)}
-                onFork={(entryId) => void forkFromEntry(activeThread.id, entryId)}
-                onClone={() => void cloneActiveBranch(activeThread.id)}
-              />
+                  {rightDrawerMode === "review" && (
+                    <ChangesDrawer
+                      embedded
+                      cwd={activeThread.cwd}
+                      changes={activeThread.changes}
+                      onClose={closeRightDrawer}
+                      onRefresh={() => void refreshChanges(activeThread.id)}
+                      onAskAiCommitMerge={() => {
+                        const prompt = activeThread.worktreeBranch
+                          ? `Review our changes on ${activeThread.worktreeBranch}, commit them cleanly, and merge back into ${activeThread.changes?.baseRef ?? "main"}.`
+                          : "Review all current changes and commit them with a clear commit message.";
+                        setDraft(activeThread.id, prompt);
+                      }}
+                      onOpenTerminal={() => void handleOpenExternalTerminal()}
+                      onRemoveWorktree={async (force, delBranch) => {
+                        if (activeThread.attached) {
+                          await ipc.threadClose(activeThread.id);
+                        }
+                        await ipc.ptyKill(activeThread.id).catch(() => {});
+                        await ipc.gitRemoveWorktree(
+                          activeThread.cwd,
+                          force,
+                          delBranch,
+                        );
+                        markWorktreeRemoved(activeThread.id);
+                        await refreshWorkspace();
+                      }}
+                    />
+                  )}
+
+                  {rightDrawerMode === "files" && (
+                    <FilesDrawer
+                      cwd={activeThread.cwd}
+                      onClose={closeRightDrawer}
+                      onMentionFile={(filePath) => {
+                        const cur =
+                          useThreadStore.getState().threads[activeThread.id]
+                            ?.draft ?? "";
+                        const sep = cur && !cur.endsWith(" ") ? " " : "";
+                        setDraft(activeThread.id, `${cur}${sep}@${filePath} `);
+                      }}
+                    />
+                  )}
+
+                  {rightDrawerMode === "tree" && (
+                    <SessionTreeDrawer
+                      embedded
+                      tree={activeThread.tree}
+                      onClose={closeRightDrawer}
+                      onRefresh={() => void refreshTree(activeThread.id)}
+                      onFork={(entryId) =>
+                        void forkFromEntry(activeThread.id, entryId)
+                      }
+                      onClone={() => void cloneActiveBranch(activeThread.id)}
+                    />
+                  )}
+                </aside>
+              </>
             )}
           </div>
         )}

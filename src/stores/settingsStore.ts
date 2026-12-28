@@ -5,13 +5,18 @@ import {
   type AppConfig,
   type ParticlePreset,
   type PiStatus,
+  type RightPaneMode,
 } from "../types/quickpi";
+
+function normKey(p: string): string {
+  return p.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+}
 
 interface SettingsStore {
   config: AppConfig;
   piStatus: PiStatus | null;
   loaded: boolean;
-  rightDrawerMode: "review" | "tree" | null;
+  rightDrawerMode: RightPaneMode | null;
   terminalOpen: boolean;
   updatePopoverOpen: boolean;
   settingsOpen: boolean;
@@ -25,7 +30,13 @@ interface SettingsStore {
   setDefaultWorktreeEnabled: (enabled: boolean) => Promise<void>;
   setReducedMotionOverride: (override: boolean | null) => Promise<void>;
   pinProject: (cwd: string) => Promise<void>;
-  toggleRightDrawer: (mode: "review" | "tree") => void;
+  togglePinSession: (sessionFile: string) => Promise<void>;
+  setSidebarWidth: (width: number, persist?: boolean) => void;
+  toggleSidebarCollapsed: () => Promise<void>;
+  setRightPaneWidth: (width: number, persist?: boolean) => void;
+  setTerminalHeight: (height: number, persist?: boolean) => void;
+  toggleRightDrawer: (mode: RightPaneMode) => void;
+  openRightDrawer: (mode: RightPaneMode) => void;
   closeRightDrawer: () => void;
   toggleTerminal: () => void;
   setUpdatePopoverOpen: (open: boolean) => void;
@@ -48,10 +59,11 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   quitConfirmThreads: null,
 
   hydrate: async () => {
-    const [config, piStatus] = await Promise.all([
+    const [rawConfig, piStatus] = await Promise.all([
       ipc.getAppConfig().catch(() => DEFAULT_APP_CONFIG),
       ipc.resolvePiStatus().catch(() => null),
     ]);
+    const config: AppConfig = { ...DEFAULT_APP_CONFIG, ...rawConfig };
     set({ config, piStatus, loaded: true });
   },
 
@@ -93,8 +105,51 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
     await ipc.saveAppConfig(next);
   },
 
+  togglePinSession: async (sessionFile) => {
+    const cur = get().config.pinnedSessions ?? [];
+    const target = normKey(sessionFile);
+    const exists = cur.some((p) => normKey(p) === target);
+    const pinnedSessions = exists
+      ? cur.filter((p) => normKey(p) !== target)
+      : [sessionFile, ...cur];
+    const next = { ...get().config, pinnedSessions };
+    set({ config: next });
+    await ipc.saveAppConfig(next);
+  },
+
+  setSidebarWidth: (width, persist = false) => {
+    const clamped = Math.max(200, Math.min(420, Math.round(width)));
+    const next = { ...get().config, sidebarWidth: clamped };
+    set({ config: next });
+    if (persist) void ipc.saveAppConfig(next).catch(() => {});
+  },
+
+  toggleSidebarCollapsed: async () => {
+    const next = {
+      ...get().config,
+      sidebarCollapsed: !get().config.sidebarCollapsed,
+    };
+    set({ config: next });
+    await ipc.saveAppConfig(next);
+  },
+
+  setRightPaneWidth: (width, persist = false) => {
+    const clamped = Math.max(260, Math.min(680, Math.round(width)));
+    const next = { ...get().config, rightPaneWidth: clamped };
+    set({ config: next });
+    if (persist) void ipc.saveAppConfig(next).catch(() => {});
+  },
+
+  setTerminalHeight: (height, persist = false) => {
+    const clamped = Math.max(140, Math.min(520, Math.round(height)));
+    const next = { ...get().config, terminalHeight: clamped };
+    set({ config: next });
+    if (persist) void ipc.saveAppConfig(next).catch(() => {});
+  },
+
   toggleRightDrawer: (mode) =>
     set((s) => ({ rightDrawerMode: s.rightDrawerMode === mode ? null : mode })),
+  openRightDrawer: (mode) => set({ rightDrawerMode: mode }),
   closeRightDrawer: () => set({ rightDrawerMode: null }),
   toggleTerminal: () => set((s) => ({ terminalOpen: !s.terminalOpen })),
   setUpdatePopoverOpen: (updatePopoverOpen) => set({ updatePopoverOpen }),

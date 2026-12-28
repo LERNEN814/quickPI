@@ -1,6 +1,6 @@
 [package]
 name = "quickpi"
-version = "0.1.0"
+version = "0.2.0"
 description = "quickPI — Non-invasive ADE desktop shell for Pi Coding Agent"
 authors = ["quickPI"]
 edition = "2021"

@@ -1,10 +1,11 @@
 import { CornerDownLeft, ImagePlus, Square, Terminal, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ipc } from "../../lib/ipc";
 import { deriveAgentVisualState } from "../../lib/streamReconstructor";
 import type { ThreadRecord } from "../../stores/threadStore";
 import type { ImageContent, ThinkingLevel } from "../../types/pi";
 import { ExtensionWidgetBar } from "../stream/ExtensionWidgetBar";
+import { CodeMirrorInput } from "./CodeMirrorInput";
 import { ContextPill } from "./ContextPill";
 import { ModelPicker } from "./ModelPicker";
 
@@ -15,7 +16,7 @@ interface ComposerProps {
     message: string,
     images: ImageContent[],
     streamingBehavior?: "steer" | "followUp",
-  ) => void;
+  ) => Promise<boolean> | boolean | void;
   onRunBash: (command: string, excludeFromContext?: boolean) => void;
   onClearQueueAndAbort: () => void;
   onSelectModel: (provider: string, modelId: string) => void;
@@ -39,12 +40,17 @@ export function Composer({
   const [suggestions, setSuggestions] = useState<
     Array<{ label: string; desc?: string; insert: string }>
   >([]);
+  const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(0);
   const [excludeBashFromCtx, setExcludeBashFromCtx] = useState(false);
+
+  const latestDraftRef = useRef(thread.draft);
+  latestDraftRef.current = thread.draft;
 
   // Isolate pending image attachments per thread
   useEffect(() => {
     setImages([]);
     setSuggestions([]);
+    setActiveSuggestionIdx(0);
   }, [thread.id]);
 
   const { stream, draft } = thread;
@@ -77,6 +83,7 @@ export function Composer({
           insert: `/${c.name} `,
         }));
       setSuggestions(matched);
+      setActiveSuggestionIdx(0);
       return;
     }
 
@@ -96,6 +103,7 @@ export function Composer({
                 ),
               })),
             );
+            setActiveSuggestionIdx(0);
           })
           .catch(() => {
             if (!cancelled) setSuggestions([]);
@@ -108,7 +116,16 @@ export function Composer({
     }
 
     setSuggestions([]);
+    setActiveSuggestionIdx(0);
   }, [draft, thread.commands, thread.cwd, thread.worktreeMissing]);
+
+  const acceptSuggestion = (idx: number) => {
+    const picked = suggestions[idx];
+    if (!picked) return;
+    onDraftChange(picked.insert);
+    setSuggestions([]);
+    setActiveSuggestionIdx(0);
+  };
 
   const submit = (behavior?: "steer" | "followUp") => {
     const text = draft.trim();
@@ -118,24 +135,63 @@ export function Composer({
       onDraftChange("");
       return;
     }
-    onSendPrompt(text, images, behavior);
+    const sentText = text;
+    const sentImages = [...images];
+    latestDraftRef.current = "";
     onDraftChange("");
     setImages([]);
     setSuggestions([]);
+
+    const result = onSendPrompt(sentText, sentImages, behavior);
+    if (result && typeof (result as Promise<boolean>).then === "function") {
+      void (result as Promise<boolean>).then((accepted) => {
+        if (accepted === false) {
+          // Refused-send draft recovery (Roam pattern): restore text & images without clobbering new typing
+          const current = latestDraftRef.current;
+          onDraftChange(current ? `${sentText}\n${current}` : sentText);
+          if (sentImages.length > 0) {
+            setImages((prev) => [...sentImages, ...prev]);
+          }
+        }
+      });
+    }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Escape") {
-      if (suggestions.length > 0) {
-        setSuggestions([]);
-        return;
+  const handleEditorKeyDown = (e: KeyboardEvent): boolean => {
+    if (suggestions.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setActiveSuggestionIdx((i) => (i + 1) % suggestions.length);
+        return true;
       }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActiveSuggestionIdx(
+          (i) => (i - 1 + suggestions.length) % suggestions.length,
+        );
+        return true;
+      }
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.altKey)) {
+        e.preventDefault();
+        acceptSuggestion(activeSuggestionIdx);
+        return true;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSuggestions([]);
+        return true;
+      }
+    }
+
+    if (e.key === "Escape") {
       if (stream.isStreaming) {
         e.preventDefault();
         onClearQueueAndAbort();
+        return true;
       }
-      return;
+      return false;
     }
+
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (stream.isStreaming) {
@@ -143,7 +199,10 @@ export function Composer({
       } else {
         submit(undefined);
       }
+      return true;
     }
+
+    return false;
   };
 
   const handleFiles = (fileList: FileList | null) => {
@@ -201,18 +260,20 @@ export function Composer({
           </div>
         )}
 
-        {/* Autocomplete dropdown */}
+        {/* Keyboard-navigable Autocomplete Dropdown */}
         {suggestions.length > 0 && (
           <div className="rounded-xl border border-sky-400/25 bg-[#0A0F1B]/95 backdrop-blur-xl p-1 shadow-2xl max-h-48 overflow-y-auto qp-scroll">
-            {suggestions.map((s) => (
+            {suggestions.map((s, idx) => (
               <button
                 key={s.label}
                 type="button"
-                onClick={() => {
-                  onDraftChange(s.insert);
-                  setSuggestions([]);
-                }}
-                className="w-full px-2.5 py-1.5 rounded-lg text-left flex items-center justify-between text-xs hover:bg-white/8 cursor-pointer"
+                onMouseEnter={() => setActiveSuggestionIdx(idx)}
+                onClick={() => acceptSuggestion(idx)}
+                className={`w-full px-2.5 py-1.5 rounded-lg text-left flex items-center justify-between text-xs cursor-pointer transition ${
+                  idx === activeSuggestionIdx
+                    ? "bg-sky-500/20 text-sky-100"
+                    : "hover:bg-white/8 text-slate-200"
+                }`}
               >
                 <span className="font-mono-code text-sky-200 truncate">
                   {s.label}
@@ -237,34 +298,38 @@ export function Composer({
           }}
         >
           {images.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 pb-2">
-              {images.map((_, idx) => (
-                <span
+            <div className="flex flex-wrap gap-2 pb-2">
+              {images.map((img, idx) => (
+                <div
                   key={idx}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/8 text-[11px] font-mono-code text-slate-200"
+                  className="relative group rounded-lg border border-white/12 bg-black/40 p-1 flex items-center gap-1.5"
                 >
-                  image #{idx + 1}
+                  <img
+                    src={`data:${img.mimeType};base64,${img.data}`}
+                    alt={`Attachment ${idx + 1}`}
+                    className="w-8 h-8 rounded object-cover"
+                  />
+                  <span className="text-[10px] font-mono-code text-slate-300 pr-1">
+                    img #{idx + 1}
+                  </span>
                   <button
                     type="button"
                     onClick={() =>
                       setImages((prev) => prev.filter((__, i) => i !== idx))
                     }
-                    className="text-slate-400 hover:text-white cursor-pointer"
+                    className="p-0.5 rounded text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                    aria-label={`Remove image ${idx + 1}`}
                   >
                     <X className="w-3 h-3" />
                   </button>
-                </span>
+                </div>
               ))}
             </div>
           )}
 
-          <textarea
-            rows={2}
-            disabled={thread.worktreeMissing}
+          <CodeMirrorInput
             value={draft}
-            onChange={(e) => onDraftChange(e.target.value)}
-            onKeyDown={handleKeyDown}
-            onPaste={(e) => handleFiles(e.clipboardData.files)}
+            disabled={thread.worktreeMissing}
             placeholder={
               thread.worktreeMissing
                 ? "Worktree removed — fork into parent repo to continue"
@@ -272,7 +337,9 @@ export function Composer({
                   ? "Type to steer (Enter) or queue follow-up (Alt+Enter) · Esc to cancel"
                   : "Message Pi... (@file · /skill · !shell · Shift+Enter newline)"
             }
-            className="w-full resize-none bg-transparent text-[13px] text-slate-100 placeholder:text-slate-500 px-1 pb-2 focus:outline-none disabled:opacity-50"
+            onChange={onDraftChange}
+            onKeyDown={handleEditorKeyDown}
+            onPasteFiles={handleFiles}
           />
 
           {draft.trim().startsWith("!") && (
@@ -302,7 +369,7 @@ export function Composer({
                 type="button"
                 onClick={onToggleTerminal}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/10 bg-white/5 hover:bg-white/10 text-[11px] font-mono-code text-slate-300 cursor-pointer transition"
-                title="Toggle ConPTY Terminal Escape Hatch (Ctrl+`)"
+                title="Toggle ConPTY Terminal Pane (Ctrl+`)"
               >
                 <Terminal className="w-3 h-3 text-emerald-400" />
                 <span>Terminal</span>

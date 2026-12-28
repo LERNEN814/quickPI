@@ -41,29 +41,57 @@ pub struct OutdatedStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
+    #[serde(default = "default_particle_preset")]
     pub particle_preset: String,
+    #[serde(default)]
     pub pi_executable_path: Option<String>,
+    #[serde(default)]
     pub pinned_projects: Vec<String>,
+    #[serde(default)]
+    pub pinned_sessions: Vec<String>,
+    #[serde(default)]
     pub project_trust: HashMap<String, bool>,
+    #[serde(default)]
     pub worktrees: HashMap<String, WorktreeMeta>,
+    #[serde(default)]
     pub default_worktree_enabled: bool,
+    #[serde(default)]
     pub last_outdated_check_ms: Option<i64>,
+    #[serde(default)]
     pub cached_outdated: Option<OutdatedStatus>,
+    #[serde(default)]
     pub reduced_motion_override: Option<bool>,
+    #[serde(default)]
+    pub sidebar_width: Option<u32>,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub right_pane_width: Option<u32>,
+    #[serde(default)]
+    pub terminal_height: Option<u32>,
+}
+
+fn default_particle_preset() -> String {
+    "constellation".to_string()
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            particle_preset: "constellation".to_string(),
+            particle_preset: default_particle_preset(),
             pi_executable_path: None,
             pinned_projects: Vec::new(),
+            pinned_sessions: Vec::new(),
             project_trust: HashMap::new(),
             worktrees: HashMap::new(),
             default_worktree_enabled: false,
             last_outdated_check_ms: None,
             cached_outdated: None,
             reduced_motion_override: None,
+            sidebar_width: None,
+            sidebar_collapsed: false,
+            right_pane_width: None,
+            terminal_height: None,
         }
     }
 }
@@ -236,5 +264,32 @@ mod tests {
 
         let final_cfg = store.load().unwrap();
         assert_eq!(final_cfg.project_trust.len(), 20);
+    }
+
+    #[test]
+    fn test_v01_config_json_deserializes_with_v02_defaults() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        fs::write(
+            &cfg_path,
+            r#"{
+                "particlePreset": "telemetry",
+                "piExecutablePath": null,
+                "pinnedProjects": ["E:\\Project\\quickPI"],
+                "projectTrust": {},
+                "worktrees": {},
+                "defaultWorktreeEnabled": false,
+                "lastOutdatedCheckMs": null,
+                "cachedOutdated": null,
+                "reducedMotionOverride": null
+            }"#,
+        )
+        .unwrap();
+        let store = ConfigStore::new(cfg_path);
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.particle_preset, "telemetry");
+        assert!(loaded.pinned_sessions.is_empty());
+        assert!(!loaded.sidebar_collapsed);
+        assert_eq!(loaded.sidebar_width, None);
     }
 }

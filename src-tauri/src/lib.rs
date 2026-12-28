@@ -10,7 +10,7 @@ pub mod trust_service;
 pub mod updater;
 
 use config_store::{AppConfig, ConfigStore, OutdatedStatus, WorktreeMeta};
-use git_service::GitChangesSummary;
+use git_service::{GitChangesSummary, WorkspaceFilePreview};
 use handoff::{
     bridge_install_dir, is_bridge_installed, parse_quickpi_uri, register_hkcu_protocol,
     stage_bridge_to_uninstall_safe_dir, HandoffPayload,
@@ -22,8 +22,9 @@ use rpc_manager::{RpcManager, RpcSink, RpcStartOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use session_store::{
-    read_session_entries, scan_projects_and_sessions, start_agent_dir_watcher, AgentDirChangeKind,
-    ProjectSummary, SessionSnapshot,
+    read_session_entries, scan_projects_and_sessions_cached, search_sessions_and_messages,
+    start_agent_dir_watcher, AgentDirChangeKind, ProjectSummary, SessionSearchHit, SessionSnapshot,
+    SessionSummaryCache,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -56,6 +57,7 @@ pub struct PiStatus {
 pub struct AppState {
     pub config_store: ConfigStore,
     pub agent_dir: PathBuf,
+    pub session_cache: Arc<SessionSummaryCache>,
     pub rpc: Arc<RpcManager>,
     pub pty: Arc<PtyManager>,
     pub watcher: Mutex<Option<RecommendedWatcher>>,
@@ -221,11 +223,46 @@ async fn list_projects_and_sessions(
 ) -> Result<Vec<ProjectSummary>, String> {
     let cfg = state.config_store.load().unwrap_or_default();
     let sessions_dir = state.agent_dir.join("sessions");
-    Ok(scan_projects_and_sessions(
-        &sessions_dir,
-        &cfg.pinned_projects,
-        &cfg.worktrees,
-    ))
+    let cache = state.session_cache.clone();
+    tokio::task::spawn_blocking(move || {
+        scan_projects_and_sessions_cached(
+            &sessions_dir,
+            &cfg.pinned_projects,
+            &cfg.worktrees,
+            Some(&cache),
+        )
+    })
+    .await
+    .map_err(|e| format!("Session scan task failed: {e}"))
+}
+
+#[tauri::command]
+async fn search_sessions(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<SessionSearchHit>, String> {
+    let cfg = state.config_store.load().unwrap_or_default();
+    let sessions_dir = state.agent_dir.join("sessions");
+    let cache = state.session_cache.clone();
+    let cap = limit.unwrap_or(30);
+    tokio::task::spawn_blocking(move || {
+        search_sessions_and_messages(&sessions_dir, &query, &cfg.worktrees, Some(&cache), cap)
+    })
+    .await
+    .map_err(|e| format!("Session search task failed: {e}"))
+}
+
+#[tauri::command]
+async fn read_workspace_file(
+    cwd: String,
+    file_path: String,
+) -> Result<WorkspaceFilePreview, String> {
+    tokio::task::spawn_blocking(move || {
+        git_service::read_workspace_file_preview(Path::new(&cwd), &file_path, 200 * 1024)
+    })
+    .await
+    .map_err(|e| format!("Workspace file preview failed: {e}"))?
 }
 
 #[tauri::command]
@@ -502,6 +539,11 @@ async fn pkg_remove(
     let mut args = vec!["remove".to_string(), source];
     if local {
         args.push("--local".to_string());
+        if let Some(dir) = &cwd {
+            let cfg = state.config_store.load().unwrap_or_default();
+            let eval = evaluate_project_trust(Path::new(dir), &state.agent_dir, &cfg.project_trust);
+            args.extend(trust_cli_args(&eval));
+        }
     }
     let run_id = format!("pkg-{}", Uuid::new_v4());
     let app_log = app.clone();
@@ -703,6 +745,7 @@ pub fn run() {
             let state = AppState {
                 config_store: ConfigStore::new(ConfigStore::default_path()),
                 agent_dir,
+                session_cache: Arc::new(SessionSummaryCache::new()),
                 rpc,
                 pty: Arc::new(PtyManager::new()),
                 watcher: Mutex::new(watcher),
@@ -774,6 +817,8 @@ pub fn run() {
             get_app_config,
             save_app_config,
             list_projects_and_sessions,
+            search_sessions,
+            read_workspace_file,
             read_session_entries_cmd,
             check_project_trust,
             save_project_trust,

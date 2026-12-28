@@ -106,7 +106,8 @@ fn read_cli_trust_map(agent_dir: &Path) -> HashMap<String, bool> {
     let Ok(raw) = fs::read_to_string(trust_path) else {
         return HashMap::new();
     };
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) else {
+    let clean = raw.trim_start_matches('\u{feff}');
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(clean) else {
         return HashMap::new();
     };
     let mut normalized = HashMap::new();
@@ -243,5 +244,24 @@ mod tests {
         assert_eq!(res.source.as_deref(), Some("cli_trust_json"));
         assert_eq!(trust_cli_args(&res), vec!["--approve"]);
         assert_eq!(fs::read(&trust_file).unwrap(), before);
+    }
+
+    #[test]
+    fn test_read_cli_trust_strips_utf8_bom() {
+        let tmp = tempdir().unwrap();
+        let agent_dir = tmp.path().join("agent");
+        fs::create_dir_all(&agent_dir).unwrap();
+        let repo = tmp.path().join("bom-repo");
+        fs::create_dir_all(repo.join(".pi")).unwrap();
+        fs::write(repo.join(".pi").join("mcp.json"), "{}").unwrap();
+
+        let mut map = serde_json::Map::new();
+        map.insert(repo.to_string_lossy().to_string(), serde_json::Value::Bool(true));
+        let content = format!("\u{feff}{}", serde_json::Value::Object(map));
+        fs::write(agent_dir.join("trust.json"), content).unwrap();
+
+        let res = evaluate_project_trust(&repo, &agent_dir, &HashMap::new());
+        assert_eq!(res.status, TrustEvaluationStatus::Approved);
+        assert_eq!(res.source.as_deref(), Some("cli_trust_json"));
     }
 }

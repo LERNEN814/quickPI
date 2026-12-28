@@ -2,7 +2,9 @@ export interface ShortcutHandlers {
   onCommandPalette: () => void;
   onNewThread: () => void;
   onToggleChanges: () => void;
+  onToggleFiles?: () => void;
   onToggleTree: () => void;
+  onToggleSidebar?: () => void;
   onToggleTerminal: () => void;
   onQuit: () => void;
 }
@@ -19,9 +21,15 @@ export function attachGlobalShortcuts(handlers: ShortcutHandlers): () => void {
     } else if (key === "n" && !e.shiftKey) {
       e.preventDefault();
       handlers.onNewThread();
+    } else if (key === "b" && !e.shiftKey) {
+      e.preventDefault();
+      handlers.onToggleSidebar?.();
     } else if (key === "d" && e.shiftKey) {
       e.preventDefault();
       handlers.onToggleChanges();
+    } else if (key === "f" && e.shiftKey) {
+      e.preventDefault();
+      handlers.onToggleFiles?.();
     } else if (key === "t" && e.shiftKey) {
       e.preventDefault();
       handlers.onToggleTree();

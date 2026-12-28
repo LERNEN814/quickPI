@@ -1,18 +1,23 @@
 import DOMPurify from "dompurify";
-import katex from "katex";
-import "katex/dist/katex.min.css";
 import { Check, Copy } from "lucide-react";
 import { marked } from "marked";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
+import {
+  highlightCodeToHtml,
+  renderKatexLazy,
+  renderMermaidLazy,
+} from "../../lib/codeHighlighter";
 
 interface MarkdownBlockProps {
   text: string;
+  streaming?: boolean;
 }
 
 interface ParsedSegment {
   kind: "markdown" | "code" | "mermaid" | "svg";
   content: string;
   lang?: string;
+  open?: boolean;
 }
 
 function splitSegments(raw: string): ParsedSegment[] {
@@ -38,8 +43,24 @@ function splitSegments(raw: string): ParsedSegment[] {
     }
     lastIndex = match.index + match[0].length;
   }
+
   if (lastIndex < raw.length) {
-    segments.push({ kind: "markdown", content: raw.slice(lastIndex) });
+    const tail = raw.slice(lastIndex);
+    // Handle an actively streaming unclosed code fence gracefully without raw ``` flicker
+    const unclosed = tail.match(/^([\s\S]*?)```([a-zA-Z0-9_-]*)\n([\s\S]*)$/);
+    if (unclosed) {
+      if (unclosed[1]) {
+        segments.push({ kind: "markdown", content: unclosed[1] });
+      }
+      segments.push({
+        kind: "code",
+        lang: (unclosed[2] || "text").toLowerCase(),
+        content: unclosed[3],
+        open: true,
+      });
+    } else {
+      segments.push({ kind: "markdown", content: tail });
+    }
   }
   return segments;
 }
@@ -71,29 +92,43 @@ const HTML_PURIFY_CONFIG = {
   ],
 };
 
-function renderMathAndMarkdown(src: string): string {
-  // Replace display math $$...$$ and inline math $...$ before markdown
-  const withDisplay = src.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr: string) => {
-    try {
-      return `<div class="my-2 overflow-x-auto">${katex.renderToString(expr.trim(), { displayMode: true, throwOnError: false })}</div>`;
-    } catch {
-      return `$$${expr}$$`;
+function hasMathSyntax(src: string): boolean {
+  return src.includes("$");
+}
+
+function renderMarkdownPlain(src: string): string {
+  const rawHtml = marked.parse(src, { async: false, breaks: true }) as string;
+  return DOMPurify.sanitize(rawHtml, HTML_PURIFY_CONFIG);
+}
+
+async function renderMathAndMarkdownAsync(src: string): Promise<string> {
+  // Replace display math $$...$$ and inline math $...$ lazily via KaTeX
+  const displayMatches = Array.from(src.matchAll(/\$\$([\s\S]+?)\$\$/g));
+  let processed = src;
+  for (const m of displayMatches) {
+    const rendered = await renderKatexLazy(m[1], true);
+    if (rendered) {
+      processed = processed.replace(
+        m[0],
+        `<div class="my-2 overflow-x-auto">${rendered}</div>`,
+      );
     }
-  });
-  const withInline = withDisplay.replace(
-    /(?<!\\)\$([^$\n]+?)\$/g,
-    (_, expr: string) => {
-      try {
-        return katex.renderToString(expr.trim(), {
-          displayMode: false,
-          throwOnError: false,
-        });
-      } catch {
-        return `$${expr}$`;
-      }
-    },
+  }
+
+  const inlineMatches = Array.from(
+    processed.matchAll(/(?<!\\)\$([^$\n]+?)\$/g),
   );
-  const rawHtml = marked.parse(withInline, { async: false, breaks: true }) as string;
+  for (const m of inlineMatches) {
+    const rendered = await renderKatexLazy(m[1], false);
+    if (rendered) {
+      processed = processed.replace(m[0], rendered);
+    }
+  }
+
+  const rawHtml = marked.parse(processed, {
+    async: false,
+    breaks: true,
+  }) as string;
   return DOMPurify.sanitize(rawHtml, HTML_PURIFY_CONFIG);
 }
 
@@ -107,28 +142,65 @@ function sanitizeSvg(svg: string): string | null {
   return cleaned.trim().startsWith("<svg") ? cleaned : null;
 }
 
-function CodeFence({ code, lang }: { code: string; lang: string }) {
+function MarkdownProse({
+  content,
+  streaming,
+}: {
+  content: string;
+  streaming?: boolean;
+}) {
+  const baseHtml = useMemo(() => renderMarkdownPlain(content), [content]);
+  const [mathHtml, setMathHtml] = useState<string | null>(null);
+
+  useEffect(() => {
+    // Only invoke lazy KaTeX once settled (avoid re-parsing half-typed math tokens during stream)
+    if (streaming || !hasMathSyntax(content)) {
+      setMathHtml(null);
+      return;
+    }
+    let cancelled = false;
+    void renderMathAndMarkdownAsync(content).then((html) => {
+      if (!cancelled) setMathHtml(html);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [content, streaming]);
+
+  return (
+    <div
+      className="prose prose-invert max-w-none [&_a]:text-sky-300 [&_code]:font-mono-code [&_code]:text-xs [&_code]:px-1 [&_code]:py-0.5 [&_code]:rounded [&_code]:bg-white/10 [&_p]:my-1.5 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5"
+      dangerouslySetInnerHTML={{ __html: mathHtml ?? baseHtml }}
+    />
+  );
+}
+
+function CodeFence({
+  code,
+  lang,
+  deferHighlight,
+}: {
+  code: string;
+  lang: string;
+  deferHighlight?: boolean;
+}) {
   const [copied, setCopied] = useState(false);
   const [highlighted, setHighlighted] = useState<string | null>(null);
 
   useEffect(() => {
+    // Roam pattern: skip Shiki on an actively growing code block until it settles
+    if (deferHighlight) {
+      setHighlighted(null);
+      return;
+    }
     let cancelled = false;
-    void (async () => {
-      try {
-        const { codeToHtml } = await import("shiki");
-        const html = await codeToHtml(code, {
-          lang: lang || "text",
-          theme: "github-dark-default",
-        });
-        if (!cancelled) setHighlighted(html);
-      } catch {
-        // Fallback to plain monospace block
-      }
-    })();
+    void highlightCodeToHtml(code, lang).then((html) => {
+      if (!cancelled && html) setHighlighted(html);
+    });
     return () => {
       cancelled = true;
     };
-  }, [code, lang]);
+  }, [code, lang, deferHighlight]);
 
   const handleCopy = () => {
     void navigator.clipboard?.writeText(code);
@@ -172,33 +244,27 @@ function CodeFence({ code, lang }: { code: string; lang: string }) {
   );
 }
 
-function MermaidBlock({ chart }: { chart: string }) {
+function MermaidBlock({ chart, deferRender }: { chart: string; deferRender?: boolean }) {
   const [svg, setSvg] = useState<string | null>(null);
 
   useEffect(() => {
+    if (deferRender) return;
     let cancelled = false;
-    void (async () => {
-      try {
-        const mermaid = (await import("mermaid")).default;
-        mermaid.initialize({ startOnLoad: false, theme: "dark" });
-        const id = `mmd-${Math.random().toString(36).slice(2, 9)}`;
-        const out = await mermaid.render(id, chart);
-        const safeSvg = DOMPurify.sanitize(out.svg, {
-          USE_PROFILES: { svg: true, svgFilters: true },
-          ...HTML_PURIFY_CONFIG,
-        });
-        if (!cancelled) setSvg(safeSvg);
-      } catch {
-        // Fallback to source code
-      }
-    })();
+    void renderMermaidLazy(chart).then((rawSvg) => {
+      if (cancelled || !rawSvg) return;
+      const safeSvg = DOMPurify.sanitize(rawSvg, {
+        USE_PROFILES: { svg: true, svgFilters: true },
+        ...HTML_PURIFY_CONFIG,
+      });
+      if (!cancelled && safeSvg) setSvg(safeSvg);
+    });
     return () => {
       cancelled = true;
     };
-  }, [chart]);
+  }, [chart, deferRender]);
 
   if (!svg) {
-    return <CodeFence code={chart} lang="mermaid" />;
+    return <CodeFence code={chart} lang="mermaid" deferHighlight={deferRender} />;
   }
   return (
     <div
@@ -208,17 +274,34 @@ function MermaidBlock({ chart }: { chart: string }) {
   );
 }
 
-export function MarkdownBlock({ text }: MarkdownBlockProps) {
+export const MarkdownBlock = memo(function MarkdownBlock({
+  text,
+  streaming = false,
+}: MarkdownBlockProps) {
   const segments = useMemo(() => splitSegments(text), [text]);
 
   return (
     <div className="space-y-1.5 text-[13px] leading-relaxed text-slate-200 select-text">
       {segments.map((seg, i) => {
+        const isGrowingTail = streaming && i === segments.length - 1;
         if (seg.kind === "code") {
-          return <CodeFence key={i} code={seg.content} lang={seg.lang ?? "text"} />;
+          return (
+            <CodeFence
+              key={i}
+              code={seg.content}
+              lang={seg.lang ?? "text"}
+              deferHighlight={seg.open || isGrowingTail}
+            />
+          );
         }
         if (seg.kind === "mermaid") {
-          return <MermaidBlock key={i} chart={seg.content} />;
+          return (
+            <MermaidBlock
+              key={i}
+              chart={seg.content}
+              deferRender={isGrowingTail}
+            />
+          );
         }
         if (seg.kind === "svg") {
           const safe = sanitizeSvg(seg.content);
@@ -229,17 +312,22 @@ export function MarkdownBlock({ text }: MarkdownBlockProps) {
               dangerouslySetInnerHTML={{ __html: safe }}
             />
           ) : (
-            <CodeFence key={i} code={seg.content} lang="svg" />
+            <CodeFence
+              key={i}
+              code={seg.content}
+              lang="svg"
+              deferHighlight={isGrowingTail}
+            />
           );
         }
         return (
-          <div
+          <MarkdownProse
             key={i}
-            className="prose prose-invert max-w-none [&_a]:text-sky-300 [&_code]:font-mono-code [&_code]:text-xs [&_code]:px-1 [&_code]:py-0.5 [&_code]:rounded [&_code]:bg-white/10 [&_p]:my-1.5 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5"
-            dangerouslySetInnerHTML={{ __html: renderMathAndMarkdown(seg.content) }}
+            content={seg.content}
+            streaming={isGrowingTail}
           />
         );
       })}
     </div>
   );
-}
+});

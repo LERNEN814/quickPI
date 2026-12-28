@@ -31,28 +31,40 @@ export interface OutdatedStatus {
   totalOutdatedCount: number;
 }
 
+export type RightPaneMode = "review" | "files" | "tree";
+
 export interface AppConfig {
   particlePreset: ParticlePreset;
   piExecutablePath: string | null;
   pinnedProjects: string[];
+  pinnedSessions: string[];
   projectTrust: Record<string, boolean>;
   worktrees: Record<string, WorktreeMeta>;
   defaultWorktreeEnabled: boolean;
   lastOutdatedCheckMs: number | null;
   cachedOutdated: OutdatedStatus | null;
   reducedMotionOverride: boolean | null;
+  sidebarWidth: number | null;
+  sidebarCollapsed: boolean;
+  rightPaneWidth: number | null;
+  terminalHeight: number | null;
 }
 
 export const DEFAULT_APP_CONFIG: AppConfig = {
   particlePreset: "constellation",
   piExecutablePath: null,
   pinnedProjects: [],
+  pinnedSessions: [],
   projectTrust: {},
   worktrees: {},
   defaultWorktreeEnabled: false,
   lastOutdatedCheckMs: null,
   cachedOutdated: null,
   reducedMotionOverride: null,
+  sidebarWidth: null,
+  sidebarCollapsed: false,
+  rightPaneWidth: null,
+  terminalHeight: null,
 };
 
 export interface PiStatus {
@@ -165,4 +177,21 @@ export interface HandoffPayload {
   cwd: string;
   sessionFile: string | null;
   newSession: boolean;
+}
+
+export interface SessionSearchHit {
+  session: SessionSummary;
+  matchKind: "title" | "message";
+  role: string | null;
+  snippet: string;
+  entryId: string | null;
+  timestamp: string;
+}
+
+export interface WorkspaceFilePreview {
+  path: string;
+  content: string;
+  truncated: boolean;
+  binary: boolean;
+  byteSize: number;
 }

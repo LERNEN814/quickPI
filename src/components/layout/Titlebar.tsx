@@ -1,5 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  FileCode2,
   GitBranch,
   GitCommitHorizontal,
   Minus,
@@ -48,16 +49,16 @@ export function Titlebar() {
   return (
     <header
       data-tauri-drag-region
-      className="h-10 px-3 flex items-center justify-between border-b shrink-0 backdrop-blur-md z-20"
+      className="h-10 px-3 flex items-center justify-between border-b shrink-0 backdrop-blur-md z-20 select-none"
       style={{
         backgroundColor: preset.panelBg,
         borderColor: preset.border,
       }}
     >
-      {/* Left: Brand + Active Workspace + Worktree Pill */}
+      {/* Left: Brand + Active Workspace + Worktree Pill (pointer-events-none keeps drag smooth) */}
       <div
         data-tauri-drag-region
-        className="flex items-center gap-2.5 min-w-0"
+        className="flex items-center gap-2.5 min-w-0 pointer-events-none"
       >
         <div className="flex items-center gap-1.5 shrink-0">
           <span
@@ -85,7 +86,6 @@ export function Titlebar() {
           <>
             <span className="text-slate-600 text-xs">/</span>
             <span
-              data-tauri-drag-region
               className="font-mono-code text-xs text-slate-300 truncate max-w-[260px]"
               title={activeThread.cwd}
             >
@@ -101,7 +101,7 @@ export function Titlebar() {
         )}
       </div>
 
-      {/* Right: Pi Version / One-Click Update Pill, Tree, Compact Changes, Settings, Window Controls */}
+      {/* Right: Pi Version / One-Click Update Pill, Files, Tree, Changes, Settings, Window Controls */}
       <div className="flex items-center gap-1.5 shrink-0">
         <button
           type="button"
@@ -129,6 +129,20 @@ export function Titlebar() {
 
         {activeThread && (
           <>
+            <button
+              type="button"
+              onClick={() => toggleRightDrawer("files")}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-mono-code border transition cursor-pointer ${
+                rightDrawerMode === "files"
+                  ? "border-sky-400/50 bg-sky-500/15 text-sky-200"
+                  : "border-white/10 bg-white/5 text-slate-300 hover:bg-white/10"
+              }`}
+              title="Watch Workspace Files beside Chat (Ctrl+Shift+F)"
+            >
+              <FileCode2 className="w-3.5 h-3.5" />
+              <span>Files</span>
+            </button>
+
             <button
               type="button"
               onClick={() => toggleRightDrawer("tree")}

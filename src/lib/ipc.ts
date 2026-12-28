@@ -15,11 +15,13 @@ import type {
   OutdatedStatus,
   PiStatus,
   ProjectSummary,
+  SessionSearchHit,
   SessionSnapshot,
   TrustCheckResult,
   UpdateLogEvent,
   UpdateRunResult,
   UpdateTarget,
+  WorkspaceFilePreview,
   WorktreeMeta,
 } from "../types/quickpi";
 
@@ -37,6 +39,10 @@ export const ipc = {
   getAppConfig: () => invoke<AppConfig>("get_app_config"),
   saveAppConfig: (config: AppConfig) => invoke<void>("save_app_config", { config }),
   listProjectsAndSessions: () => invoke<ProjectSummary[]>("list_projects_and_sessions"),
+  searchSessions: (query: string, limit = 30) =>
+    invoke<SessionSearchHit[]>("search_sessions", { query, limit }),
+  readWorkspaceFile: (cwd: string, filePath: string) =>
+    invoke<WorkspaceFilePreview>("read_workspace_file", { cwd, filePath }),
   readSessionEntries: (sessionFile: string) =>
     invoke<SessionSnapshot>("read_session_entries_cmd", { sessionFile }),
   checkProjectTrust: (cwd: string) =>

@@ -59,7 +59,8 @@ impl RpcFrameReader {
             if buf.is_empty() {
                 continue;
             }
-            let s = String::from_utf8(buf.clone())
+            let bytes = std::mem::take(buf);
+            let s = String::from_utf8(bytes)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             return Ok(Some(s));
         }

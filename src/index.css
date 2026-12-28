@@ -2,10 +2,14 @@
 
 :root {
   color-scheme: dark;
+  /* Semantic Design Tokens (v0.2) */
   --qp-bg: #070a11;
   --qp-panel: rgba(9, 13, 22, 0.76);
   --qp-panel-solid: #0a0f1b;
+  --qp-surface: rgba(11, 16, 30, 0.85);
+  --qp-surface-elevated: rgba(15, 23, 42, 0.92);
   --qp-border: rgba(56, 189, 248, 0.18);
+  --qp-border-subtle: rgba(255, 255, 255, 0.08);
   --qp-accent: #38bdf8;
   --qp-secondary: #818cf8;
   --qp-success: #34d399;
@@ -13,6 +17,8 @@
   --qp-error: #f43f5e;
   --qp-text: #e6edf7;
   --qp-muted: #8b9bb4;
+  --qp-radius-md: 0.75rem;
+  --qp-radius-lg: 1rem;
 }
 
 html,
@@ -43,6 +49,55 @@ body,
 }
 .qp-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.35);
+}
+
+/* CodeMirror 6 Composer inline mention / command / bash token styling */
+.qp-cm-mention {
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 5px;
+  padding: 0 4px;
+  font-family: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  font-size: 12px;
+}
+
+.qp-cm-command {
+  color: #a5b4fc;
+  background: rgba(129, 140, 248, 0.16);
+  border-radius: 5px;
+  padding: 0 4px;
+  font-family: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  font-size: 12px;
+}
+
+.qp-cm-bash {
+  color: #34d399;
+  font-weight: 700;
+  font-family: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}
+
+/* Drag resize handles for docked ADE split panes */
+.qp-resize-x {
+  width: 4px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background-color 140ms ease;
+}
+.qp-resize-x:hover,
+.qp-resize-x[data-dragging="true"] {
+  background: rgba(56, 189, 248, 0.45);
+}
+
+.qp-resize-y {
+  height: 4px;
+  cursor: row-resize;
+  background: transparent;
+  transition: background-color 140ms ease;
+}
+.qp-resize-y:hover,
+.qp-resize-y[data-dragging="true"] {
+  background: rgba(56, 189, 248, 0.45);
 }
 
 @keyframes qpPulseGlow {

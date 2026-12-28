@@ -439,6 +439,83 @@ fn walk_bounded(base: &Path, dir: &Path, out: &mut Vec<String>, depth: usize, ca
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFilePreview {
+    pub path: String,
+    pub content: String,
+    pub truncated: bool,
+    pub binary: bool,
+    pub byte_size: u64,
+}
+
+pub fn read_workspace_file_preview(
+    cwd: &Path,
+    file_path: &str,
+    max_bytes: usize,
+) -> Result<WorkspaceFilePreview, String> {
+    let rel = Path::new(file_path);
+    if rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::Prefix(_)))
+    {
+        return Err(format!("Refusing path outside workspace: {file_path}"));
+    }
+
+    let canon_cwd = fs::canonicalize(cwd)
+        .map_err(|e| format!("Failed to canonicalize workspace {}: {e}", cwd.display()))?;
+    let full = cwd.join(rel);
+    if !full.is_file() {
+        return Err(format!("File not found: {file_path}"));
+    }
+    let canon_full = fs::canonicalize(&full)
+        .map_err(|e| format!("Failed to canonicalize file {}: {e}", full.display()))?;
+    if !canon_full.starts_with(&canon_cwd) {
+        return Err(format!("Refusing file outside workspace: {file_path}"));
+    }
+
+    let meta = fs::metadata(&canon_full)
+        .map_err(|e| format!("Failed to stat file {}: {e}", canon_full.display()))?;
+    let byte_size = meta.len();
+
+    use std::io::Read;
+    let mut file = fs::File::open(&canon_full)
+        .map_err(|e| format!("Failed to open file {}: {e}", canon_full.display()))?;
+    let cap = max_bytes.max(1024);
+    let mut raw = Vec::with_capacity((byte_size as usize).min(cap));
+    file.by_ref()
+        .take((cap + 1) as u64)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("Failed to read file {}: {e}", canon_full.display()))?;
+
+    let truncated = raw.len() > cap;
+    if truncated {
+        raw.truncate(cap);
+    }
+
+    // Check first 8 KiB for NUL bytes to detect binary files
+    let check_len = raw.len().min(8192);
+    if raw[..check_len].contains(&0) {
+        return Ok(WorkspaceFilePreview {
+            path: file_path.to_string(),
+            content: String::new(),
+            truncated: false,
+            binary: true,
+            byte_size,
+        });
+    }
+
+    let content = String::from_utf8_lossy(&raw).to_string();
+    Ok(WorkspaceFilePreview {
+        path: file_path.to_string(),
+        content,
+        truncated,
+        binary: false,
+        byte_size,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -541,5 +618,31 @@ mod tests {
         let utf8_file = summary.files.iter().find(|f| f.path == "星轨.md");
         assert!(utf8_file.is_some(), "UTF-8 filename must not be octal-escaped: {:?}", paths);
         assert_eq!(utf8_file.unwrap().additions, 2);
+    }
+
+    #[test]
+    fn test_read_workspace_file_preview_confinement_truncation_and_binary() {
+        let tmp = tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        fs::create_dir_all(ws.join("src")).unwrap();
+        fs::write(tmp.path().join("outside.txt"), "SECRET").unwrap();
+        fs::write(ws.join("src").join("hello.ts"), "export const x = 42;\n").unwrap();
+        fs::write(ws.join("big.txt"), "a".repeat(3000)).unwrap();
+        fs::write(ws.join("bin.dat"), b"\x00\x01\x02\x03").unwrap();
+
+        assert!(read_workspace_file_preview(&ws, "../outside.txt", 4096).is_err());
+
+        let ok = read_workspace_file_preview(&ws, "src/hello.ts", 4096).unwrap();
+        assert_eq!(ok.content, "export const x = 42;\n");
+        assert!(!ok.truncated);
+        assert!(!ok.binary);
+
+        let big = read_workspace_file_preview(&ws, "big.txt", 1024).unwrap();
+        assert!(big.truncated);
+        assert_eq!(big.content.len(), 1024);
+
+        let bin = read_workspace_file_preview(&ws, "bin.dat", 4096).unwrap();
+        assert!(bin.binary);
+        assert!(bin.content.is_empty());
     }
 }

@@ -219,9 +219,11 @@ export function SettingsModal() {
             </label>
 
             <div className="pt-2 grid grid-cols-2 gap-1.5 font-mono-code text-[11px] text-slate-400">
-              <div>Ctrl+K · Command Palette</div>
+              <div>Ctrl+K · Search &amp; Commands</div>
               <div>Ctrl+N · New Thread</div>
-              <div>Ctrl+Shift+D · Changes Drawer</div>
+              <div>Ctrl+B · Collapse Sidebar</div>
+              <div>Ctrl+Shift+F · Workspace Files</div>
+              <div>Ctrl+Shift+D · Changes Review</div>
               <div>Ctrl+Shift+T · Session Tree</div>
               <div>Ctrl+` · ConPTY Terminal</div>
               <div>Esc · Clear Queue &amp; Abort</div>

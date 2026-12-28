@@ -58,7 +58,9 @@ interface ThreadStore {
   threads: Record<string, ThreadRecord>;
   activeThreadId: string | null;
   pendingTrust: PendingTrustPrompt | null;
+  searchHighlightQuery: string | null;
 
+  setSearchHighlightQuery: (query: string | null) => void;
   openHistoricalSession: (summary: SessionSummary) => Promise<void>;
   createNewThread: (
     cwd: string,
@@ -76,7 +78,7 @@ interface ThreadStore {
     message: string,
     images?: ImageContent[],
     streamingBehavior?: "steer" | "followUp",
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   runDirectBash: (
     threadId: string,
     command: string,
@@ -152,6 +154,9 @@ export const useThreadStore = create<ThreadStore>((set, get) => ({
   threads: {},
   activeThreadId: null,
   pendingTrust: null,
+  searchHighlightQuery: null,
+
+  setSearchHighlightQuery: (searchHighlightQuery) => set({ searchHighlightQuery }),
 
   selectThread: (threadId) => {
     set({ activeThreadId: threadId });
@@ -342,28 +347,49 @@ export const useThreadStore = create<ThreadStore>((set, get) => ({
 
   sendPrompt: async (threadId, message, images, streamingBehavior) => {
     const ok = await get().ensureAttached(threadId);
-    if (!ok) return;
+    if (!ok) return false;
     const thread = get().threads[threadId];
     const behavior =
       streamingBehavior ?? (thread?.stream.isStreaming ? "steer" : undefined);
 
-    const res = await ipc.threadSendRpc(threadId, {
-      type: "prompt",
-      message,
-      ...(images && images.length > 0 ? { images } : {}),
-      ...(behavior ? { streamingBehavior: behavior } : {}),
-    });
+    try {
+      const res = await ipc.threadSendRpc(threadId, {
+        type: "prompt",
+        message,
+        ...(images && images.length > 0 ? { images } : {}),
+        ...(behavior ? { streamingBehavior: behavior } : {}),
+      });
 
-    if (!res.success && res.error) {
+      if (!res.success) {
+        set((s) => ({
+          threads: {
+            ...s.threads,
+            [threadId]: {
+              ...s.threads[threadId],
+              stream: {
+                ...s.threads[threadId].stream,
+                lastError: res.error ?? "Failed to send prompt",
+              },
+            },
+          },
+        }));
+        return false;
+      }
+      return true;
+    } catch (err) {
       set((s) => ({
         threads: {
           ...s.threads,
           [threadId]: {
             ...s.threads[threadId],
-            stream: { ...s.threads[threadId].stream, lastError: res.error ?? null },
+            stream: {
+              ...s.threads[threadId].stream,
+              lastError: String(err),
+            },
           },
         },
       }));
+      return false;
     }
   },
 

@@ -21,10 +21,12 @@
 - **Codex-Style ADE Layout × Geek Particle Aesthetic**
   - Frameless native Windows desktop window (~6.8 MB NSIS installer, WebView2-powered) with a DPR-capped 2D Canvas reactive particle engine responding to agent states (`idle`, `thinking`, `tool_running`, `error`), automatically paused when hidden/minimized or under `prefers-reduced-motion`.
   - Ships with **4 switchable presets**: **Neural Constellation** (default), **Cyber Telemetry**, **Quantum Pulse**, and **Static / Off**.
-- **AI-First Parallel Workflows & Lightweight Human Review**
-  - Parallel agent threads with optional per-thread **Git Worktree isolation** (`.worktrees/quickpi-*`, ignored via `.git/info/exclude` without dirtying `.gitignore`).
-  - Compact, on-demand read-only **Changes** drawer (unified diff + `"Ask AI to Commit / Merge"` + worktree cleanup) and interactive **Session Tree** (`get_tree`, `fork`, `clone`).
-  - Background **System Tray** lifecycle (`×` minimizes to tray so parallel threads keep running, with Windows toast notifications on completion, errors, and extension approval requests).
+- **AI-First Parallel Workflows & Docked Split Panes**
+  - **CodeMirror 6 Composer**: inline `@file`, `/skill`, and `!shell` syntax highlighting, keyboard-navigable autocomplete, CJK IME composition safety, image thumbnail attachments, and automatic refused-send draft recovery.
+  - **Resizable Docked Split Panes**: drag-resizable Sidebar (with collapsible icon rail & **Pinned Sessions**), tabbed right side pane (**Changes** | **Files** read-only syntax preview with one-click `@mention` | **Tree**), and **multi-tab keep-mounted ConPTY Terminal** (`ResizeObserver`-synced, surviving drawer collapse).
+  - **Cross-Session Full-Text & CJK Search (`Ctrl+K`)**: zero-process Rust scanner searching commands, session titles, and committed user/assistant messages across `~/.pi/agent/sessions/` (with cached session summaries and instant message highlight on jump).
+  - **Streaming-Optimized Rendering**: memoized committed Timeline rows, deferred highlighting on growing code fences, and lazy-loaded singleton Shiki / KaTeX / Mermaid renderers with graceful plain-text fallback.
+  - Parallel agent threads with optional per-thread **Git Worktree isolation** (`.worktrees/quickpi-*`, ignored via `.git/info/exclude` without dirtying `.gitignore`), plus background **System Tray** lifecycle (`×` minimizes to tray with Windows toast notifications).
 - **Full Pi Extension UI Bridge + ConPTY Escape Hatch**
   - Inline native cards for `select`, `confirm`, `input`, and `editor` RPC extension dialogs, plus `notify`, `setStatus`, `setWidget`, and nested subagent call grouping (`nestedCalls`).
   - Collapsible embedded **ConPTY Terminal** (`xterm.js` + `portable-pty`) and one-click **"Open Session in External Terminal"** for TUI-only extensions (`pi config`, `ctx.ui.custom()`).
@@ -57,7 +59,7 @@ quickPI (Tauri 2 + React 19)
 
 ### Option 1: Install Prebuilt Windows Release
 1. Make sure [Pi Coding Agent](https://pi.dev) is installed (`npm install -g @earendil-works/pi-coding-agent` or the managed installer).
-2. Download `quickPI_0.1.0_x64-setup.exe` (or standalone `quickpi.exe`) from [GitHub Releases](../../releases).
+2. Download `quickPI_0.2.0_x64-setup.exe` (or standalone `quickpi.exe`) from [GitHub Releases](../../releases).
 3. Launch **quickPI** — your existing Pi sessions, models, auth, and plugins load automatically.
 
 ### Option 2: Build From Source (Windows 11)
@@ -77,11 +79,13 @@ pnpm tauri build --bundles nsis             # Build Windows NSIS installer
 
 | Shortcut | Action |
 |---|---|
-| `Ctrl+K` | Command Palette (actions & particle theme switcher) |
+| `Ctrl+K` | Command Palette & Cross-Session Full-Text Search |
 | `Ctrl+N` | New Agent Thread |
-| `Ctrl+Shift+D` | Toggle Changes Review Drawer |
+| `Ctrl+B` | Collapse / Expand Sidebar |
+| `Ctrl+Shift+F` | Toggle Workspace Files Preview Pane |
+| `Ctrl+Shift+D` | Toggle Changes Review Pane |
 | `Ctrl+Shift+T` | Toggle Session Branch Tree |
-| `Ctrl+\`` | Toggle ConPTY Terminal Escape Hatch |
+| `Ctrl+\`` | Toggle Multi-Tab ConPTY Terminal Pane |
 | `Enter` / `Alt+Enter` (while streaming) | Steer / Queue Follow-Up |
 | `Esc` (while streaming) | Clear Queue & Abort (restores queued drafts) |
 | `Ctrl+Q` | Quit quickPI (closing `×` minimizes to System Tray) |

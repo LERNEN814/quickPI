@@ -3,6 +3,7 @@ import type { SessionTreeNode } from "../../types/pi";
 
 interface SessionTreeDrawerProps {
   tree: { nodes: SessionTreeNode[]; leafId: string | null } | null;
+  embedded?: boolean;
   onClose: () => void;
   onRefresh: () => void;
   onFork: (entryId: string) => void;
@@ -90,13 +91,20 @@ function TreeBranch({
 
 export function SessionTreeDrawer({
   tree,
+  embedded = false,
   onClose,
   onRefresh,
   onFork,
   onClone,
 }: SessionTreeDrawerProps) {
   return (
-    <aside className="w-80 shrink-0 border-l border-white/10 bg-[#080C16]/88 backdrop-blur-xl flex flex-col min-h-0 z-10">
+    <aside
+      className={
+        embedded
+          ? "flex-1 flex flex-col min-h-0"
+          : "w-80 shrink-0 border-l border-white/10 bg-[#080C16]/88 backdrop-blur-xl flex flex-col min-h-0 z-10"
+      }
+    >
       <div className="px-3 py-2.5 border-b border-white/8 flex items-center justify-between">
         <span className="text-xs font-semibold font-mono-code text-slate-100">
           Session Tree

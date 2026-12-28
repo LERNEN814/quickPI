@@ -50,6 +50,55 @@ pub struct SessionSnapshot {
     pub parent_repo_path: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSearchHit {
+    pub session: SessionSummary,
+    pub match_kind: String,
+    pub role: Option<String>,
+    pub snippet: String,
+    pub entry_id: Option<String>,
+    pub timestamp: String,
+}
+
+#[derive(Default)]
+pub struct SessionSummaryCache {
+    entries: Mutex<HashMap<PathBuf, (i64, u64, SessionSummary)>>,
+}
+
+impl SessionSummaryCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn get_or_parse(
+        &self,
+        path: &Path,
+        worktrees: &HashMap<String, WorktreeMeta>,
+    ) -> Option<SessionSummary> {
+        let (mtime_ms, size) = file_mtime_and_size(path);
+        if size == 0 {
+            return None;
+        }
+        if let Ok(guard) = self.entries.lock() {
+            if let Some((cached_mtime, cached_size, summary)) = guard.get(path) {
+                if *cached_mtime == mtime_ms && *cached_size == size {
+                    let mut cloned = summary.clone();
+                    // Refresh lightweight existence check in case worktree was deleted externally
+                    let check_path = cloned.worktree_path.as_deref().unwrap_or(&cloned.cwd);
+                    cloned.worktree_missing = !Path::new(check_path).is_dir();
+                    return Some(cloned);
+                }
+            }
+        }
+        let parsed = parse_session_summary(path, worktrees)?;
+        if let Ok(mut guard) = self.entries.lock() {
+            guard.insert(path.to_path_buf(), (mtime_ms, size, parsed.clone()));
+        }
+        Some(parsed)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentDirChangeKind {
     Sessions,
@@ -126,8 +175,14 @@ fn parse_session_summary(
     let id = header
         .get("id")
         .and_then(Value::as_str)
-        .unwrap_or("unknown")
-        .to_string();
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("session")
+                .to_string()
+        });
     let cwd = header
         .get("cwd")
         .and_then(Value::as_str)
@@ -241,6 +296,15 @@ pub fn scan_projects_and_sessions(
     pinned_projects: &[String],
     worktrees: &HashMap<String, WorktreeMeta>,
 ) -> Vec<ProjectSummary> {
+    scan_projects_and_sessions_cached(sessions_dir, pinned_projects, worktrees, None)
+}
+
+pub fn scan_projects_and_sessions_cached(
+    sessions_dir: &Path,
+    pinned_projects: &[String],
+    worktrees: &HashMap<String, WorktreeMeta>,
+    cache: Option<&SessionSummaryCache>,
+) -> Vec<ProjectSummary> {
     let mut grouped: HashMap<String, ProjectSummary> = HashMap::new();
 
     for pinned in pinned_projects {
@@ -266,7 +330,12 @@ pub fn scan_projects_and_sessions(
                     if fpath.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                         continue;
                     }
-                    if let Some(summary) = parse_session_summary(&fpath, worktrees) {
+                    let summary_opt = if let Some(c) = cache {
+                        c.get_or_parse(&fpath, worktrees)
+                    } else {
+                        parse_session_summary(&fpath, worktrees)
+                    };
+                    if let Some(summary) = summary_opt {
                         let proj_cwd = summary
                             .parent_repo_path
                             .clone()
@@ -298,6 +367,164 @@ pub fn scan_projects_and_sessions(
         })
     });
     list
+}
+
+fn extract_message_plain_text(msg: &Value) -> String {
+    let Some(content) = msg.get("content") else {
+        return String::new();
+    };
+    if let Some(s) = content.as_str() {
+        return s.to_string();
+    }
+    if let Some(arr) = content.as_array() {
+        let mut parts = Vec::new();
+        for block in arr {
+            if block.get("type").and_then(Value::as_str) == Some("text") {
+                if let Some(t) = block.get("text").and_then(Value::as_str) {
+                    parts.push(t);
+                }
+            }
+        }
+        return parts.join("\n");
+    }
+    String::new()
+}
+
+fn build_snippet(text: &str, needle_lower: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    let byte_idx = lower.find(needle_lower)?;
+    // Map byte index in lowercased text safely back to char offset
+    let match_char_idx = lower[..byte_idx].chars().count();
+    let needle_chars = needle_lower.chars().count();
+    let chars: Vec<char> = text.chars().collect();
+    if match_char_idx >= chars.len() {
+        return Some(chars.iter().take(140).collect());
+    }
+    let start = match_char_idx.saturating_sub(44);
+    let end = (match_char_idx + needle_chars + 76).min(chars.len());
+    let mut snippet = String::new();
+    if start > 0 {
+        snippet.push('…');
+    }
+    let slice: String = chars[start..end].iter().collect();
+    snippet.push_str(&slice.replace('\r', "").replace('\n', " "));
+    if end < chars.len() {
+        snippet.push('…');
+    }
+    Some(snippet)
+}
+
+/// Zero-process full-text + title search across all Pi `.jsonl` sessions (ASCII case-insensitive + CJK substring).
+pub fn search_sessions_and_messages(
+    sessions_dir: &Path,
+    query: &str,
+    worktrees: &HashMap<String, WorktreeMeta>,
+    cache: Option<&SessionSummaryCache>,
+    limit: usize,
+) -> Vec<SessionSearchHit> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let cap = limit.clamp(1, 100);
+
+    // Collect all session summaries newest-first so recent matches surface first
+    let projects = scan_projects_and_sessions_cached(sessions_dir, &[], worktrees, cache);
+    let mut sessions: Vec<SessionSummary> = projects.into_iter().flat_map(|p| p.sessions).collect();
+    sessions.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms));
+
+    let mut title_hits = Vec::new();
+    let mut msg_hits = Vec::new();
+
+    for sess in sessions {
+        if sess.title.to_lowercase().contains(&q) || sess.cwd.to_lowercase().contains(&q) {
+            title_hits.push(SessionSearchHit {
+                timestamp: sess.timestamp.clone(),
+                snippet: sess.title.clone(),
+                session: sess.clone(),
+                match_kind: "title".to_string(),
+                role: None,
+                entry_id: None,
+            });
+        }
+
+        if msg_hits.len() >= cap {
+            continue;
+        }
+
+        let Ok(file) = File::open(&sess.session_file) else {
+            continue;
+        };
+        let mut reader = BufReader::new(file);
+        let mut line_buf = Vec::new();
+        let mut per_session_hits = 0usize;
+        loop {
+            line_buf.clear();
+            match reader.read_until(b'\n', &mut line_buf) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let Ok(s) = std::str::from_utf8(&line_buf) else {
+                        continue;
+                    };
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    // Fast pre-check before JSON parse
+                    if !trimmed.to_lowercase().contains(&q) {
+                        continue;
+                    }
+                    let Ok(entry) = serde_json::from_str::<Value>(trimmed) else {
+                        continue;
+                    };
+                    if entry.get("type").and_then(Value::as_str) != Some("message") {
+                        continue;
+                    }
+                    let Some(msg) = entry.get("message") else {
+                        continue;
+                    };
+                    let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
+                    if role != "user" && role != "assistant" {
+                        continue;
+                    }
+                    let text = extract_message_plain_text(msg);
+                    if let Some(snippet) = build_snippet(&text, &q) {
+                        let entry_id = entry.get("id").and_then(Value::as_str).map(String::from);
+                        let ts = entry
+                            .get("timestamp")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&sess.timestamp)
+                            .to_string();
+                        msg_hits.push(SessionSearchHit {
+                            session: sess.clone(),
+                            match_kind: "message".to_string(),
+                            role: Some(role.to_string()),
+                            snippet,
+                            entry_id,
+                            timestamp: ts,
+                        });
+                        per_session_hits += 1;
+                        if per_session_hits >= 2 || msg_hits.len() >= cap {
+                            break;
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    let mut combined = Vec::with_capacity(cap);
+    for hit in title_hits.into_iter().take(cap / 2 + 5) {
+        combined.push(hit);
+    }
+    for hit in msg_hits {
+        if combined.len() >= cap {
+            break;
+        }
+        combined.push(hit);
+    }
+    combined
 }
 
 pub fn read_session_entries(
@@ -542,5 +769,45 @@ mod tests {
         let projects = scan_projects_and_sessions(&tmp.path().join("sessions"), &[], &HashMap::new());
         assert_eq!(projects.len(), 1);
         assert!(projects[0].sessions[0].title.starts_with("Session 星轨测试会话编号"));
+    }
+
+    #[test]
+    fn test_search_sessions_and_messages_supports_english_and_cjk_substrings() {
+        let tmp = tempdir().unwrap();
+        let sess_dir = tmp.path().join("sessions").join("--search--");
+        fs::create_dir_all(&sess_dir).unwrap();
+        let cwd = tmp.path().join("quickpi");
+        fs::create_dir_all(&cwd).unwrap();
+        let cwd_json = serde_json::to_string(&cwd.to_string_lossy().to_string()).unwrap();
+
+        let f = sess_dir.join("2026-12-28_s1.jsonl");
+        fs::write(
+            &f,
+            format!(
+                "{{\"type\":\"session\",\"version\":3,\"id\":\"s-search\",\"timestamp\":\"2026-12-28T10:00:00Z\",\"cwd\":{cwd_json}}}\n\
+                 {{\"type\":\"message\",\"id\":\"e1\",\"timestamp\":\"2026-12-28T10:00:01Z\",\"message\":{{\"role\":\"user\",\"content\":\"对比 Pi Roam 前端架构和粒子特效\"}}}}\n\
+                 {{\"type\":\"message\",\"id\":\"e2\",\"timestamp\":\"2026-12-28T10:00:05Z\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"CodeMirror 6 composer and pane split layout improve flow.\"}}]}}}}\n"
+            ),
+        )
+        .unwrap();
+
+        let cache = SessionSummaryCache::new();
+        let cjk_hits = search_sessions_and_messages(
+            &tmp.path().join("sessions"),
+            "粒子特效",
+            &HashMap::new(),
+            Some(&cache),
+            20,
+        );
+        assert!(cjk_hits.iter().any(|h| h.match_kind == "message" && h.snippet.contains("粒子特效") && h.entry_id.as_deref() == Some("e1")));
+
+        let en_hits = search_sessions_and_messages(
+            &tmp.path().join("sessions"),
+            "codemirror",
+            &HashMap::new(),
+            Some(&cache),
+            20,
+        );
+        assert!(en_hits.iter().any(|h| h.match_kind == "message" && h.role.as_deref() == Some("assistant") && h.entry_id.as_deref() == Some("e2")));
     }
 }
