@@ -13,6 +13,7 @@ export function SettingsModal() {
     piStatus,
     setParticlePreset,
     setPiExecutablePath,
+    setDefaultWorkspace,
     setDefaultWorktreeEnabled,
     setReducedMotionOverride,
     installBridge,
@@ -29,6 +30,17 @@ export function SettingsModal() {
       const picked = await open({ multiple: false, directory: false });
       if (typeof picked === "string" && picked) {
         await setPiExecutablePath(picked);
+      }
+    } catch {
+      // Cancelled
+    }
+  };
+
+  const handleBrowseWorkspace = async () => {
+    try {
+      const picked = await open({ multiple: false, directory: true });
+      if (typeof picked === "string" && picked) {
+        await setDefaultWorkspace(picked);
       }
     } catch {
       // Cancelled
@@ -128,6 +140,45 @@ export function SettingsModal() {
               />
               <span>Force particles even when OS reduced-motion is enabled</span>
             </label>
+          </section>
+
+          {/* Default Startup Workspace */}
+          <section className="space-y-2">
+            <div className="font-mono-code text-[11px] uppercase tracking-wider text-slate-400">
+              Default Startup Workspace
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                readOnly
+                aria-label="Default Startup Workspace"
+                value={
+                  config.defaultWorkspace ||
+                  "None (show welcome screen on launch)"
+                }
+                className="flex-1 rounded-lg border border-white/10 bg-black/40 px-3 py-1.5 font-mono-code text-[11px] text-slate-300"
+              />
+              <button
+                type="button"
+                onClick={handleBrowseWorkspace}
+                className="px-2.5 py-1.5 rounded-lg border border-white/12 bg-white/6 hover:bg-white/12 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <FolderSearch className="w-3.5 h-3.5" />
+                <span>Choose</span>
+              </button>
+              {config.defaultWorkspace && (
+                <button
+                  type="button"
+                  onClick={() => void setDefaultWorkspace(null)}
+                  className="px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-slate-200 cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-400">
+              When set, quickPI automatically starts a ready Pi agent thread in this folder on launch.
+            </p>
           </section>
 
           {/* Pi Executable Override */}

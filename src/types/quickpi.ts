@@ -36,6 +36,7 @@ export type RightPaneMode = "review" | "files" | "tree";
 export interface AppConfig {
   particlePreset: ParticlePreset;
   piExecutablePath: string | null;
+  defaultWorkspace: string | null;
   pinnedProjects: string[];
   pinnedSessions: string[];
   projectTrust: Record<string, boolean>;
@@ -53,6 +54,7 @@ export interface AppConfig {
 export const DEFAULT_APP_CONFIG: AppConfig = {
   particlePreset: "constellation",
   piExecutablePath: null,
+  defaultWorkspace: null,
   pinnedProjects: [],
   pinnedSessions: [],
   projectTrust: {},

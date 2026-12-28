@@ -27,6 +27,7 @@ interface SettingsStore {
   refreshPiStatus: () => Promise<void>;
   setParticlePreset: (preset: ParticlePreset) => Promise<void>;
   setPiExecutablePath: (path: string | null) => Promise<void>;
+  setDefaultWorkspace: (path: string | null) => Promise<void>;
   setDefaultWorktreeEnabled: (enabled: boolean) => Promise<void>;
   setReducedMotionOverride: (override: boolean | null) => Promise<void>;
   pinProject: (cwd: string) => Promise<void>;
@@ -83,6 +84,20 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
     set({ config: next });
     await ipc.saveAppConfig(next);
     await get().refreshPiStatus();
+  },
+
+  setDefaultWorkspace: async (defaultWorkspace) => {
+    const cur = get().config;
+    const pinnedProjects =
+      defaultWorkspace &&
+      !cur.pinnedProjects.some(
+        (p) => normKey(p) === normKey(defaultWorkspace),
+      )
+        ? [defaultWorkspace, ...cur.pinnedProjects]
+        : cur.pinnedProjects;
+    const next = { ...cur, defaultWorkspace, pinnedProjects };
+    set({ config: next });
+    await ipc.saveAppConfig(next);
   },
 
   setDefaultWorktreeEnabled: async (defaultWorktreeEnabled) => {

@@ -90,7 +90,8 @@ export function Sidebar() {
   };
 
   const handleNewThread = async () => {
-    const cwd = selectedProjectCwd ?? projects[0]?.cwd;
+    const cwd =
+      selectedProjectCwd ?? config.defaultWorkspace ?? projects[0]?.cwd;
     if (!cwd) {
       await handleAddProject();
       return;

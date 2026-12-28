@@ -3,6 +3,7 @@ dist/
 src-tauri/target/
 src-tauri/gen/
 .worktrees/
+/workspace/
 .superpowers/
 *.log
 .DS_Store

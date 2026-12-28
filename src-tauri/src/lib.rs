@@ -224,10 +224,21 @@ async fn list_projects_and_sessions(
     let cfg = state.config_store.load().unwrap_or_default();
     let sessions_dir = state.agent_dir.join("sessions");
     let cache = state.session_cache.clone();
+    let mut pinned = cfg.pinned_projects.clone();
+    if let Some(ws) = cfg.default_workspace.as_deref() {
+        let trimmed = ws.trim();
+        if !trimmed.is_empty()
+            && !pinned
+                .iter()
+                .any(|p| normalize_windows_path(Path::new(p)) == normalize_windows_path(Path::new(trimmed)))
+        {
+            pinned.insert(0, trimmed.to_string());
+        }
+    }
     tokio::task::spawn_blocking(move || {
         scan_projects_and_sessions_cached(
             &sessions_dir,
-            &cfg.pinned_projects,
+            &pinned,
             &cfg.worktrees,
             Some(&cache),
         )
@@ -315,6 +326,14 @@ struct StartThreadInput {
 async fn thread_start(state: State<'_, AppState>, input: StartThreadInput) -> Result<(), String> {
     let resolved = resolve_current_pi(&state)?;
     let cfg = state.config_store.load().unwrap_or_default();
+    let cwd_path = PathBuf::from(&input.cwd);
+    if !cwd_path.exists() {
+        if let Some(def_ws) = cfg.default_workspace.as_deref() {
+            if normalize_windows_path(&cwd_path) == normalize_windows_path(Path::new(def_ws)) {
+                let _ = std::fs::create_dir_all(&cwd_path);
+            }
+        }
+    }
     let trust_args = match input.trust_override {
         Some(true) => vec!["--approve".to_string()],
         Some(false) => vec!["--no-approve".to_string()],

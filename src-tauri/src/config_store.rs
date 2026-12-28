@@ -46,6 +46,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub pi_executable_path: Option<String>,
     #[serde(default)]
+    pub default_workspace: Option<String>,
+    #[serde(default)]
     pub pinned_projects: Vec<String>,
     #[serde(default)]
     pub pinned_sessions: Vec<String>,
@@ -80,6 +82,7 @@ impl Default for AppConfig {
         Self {
             particle_preset: default_particle_preset(),
             pi_executable_path: None,
+            default_workspace: None,
             pinned_projects: Vec::new(),
             pinned_sessions: Vec::new(),
             project_trust: HashMap::new(),
@@ -288,6 +291,7 @@ mod tests {
         let store = ConfigStore::new(cfg_path);
         let loaded = store.load().unwrap();
         assert_eq!(loaded.particle_preset, "telemetry");
+        assert_eq!(loaded.default_workspace, None);
         assert!(loaded.pinned_sessions.is_empty());
         assert!(!loaded.sidebar_collapsed);
         assert_eq!(loaded.sidebar_width, None);

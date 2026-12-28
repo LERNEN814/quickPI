@@ -9,6 +9,7 @@ import { useWorkspaceStore } from "../../../stores/workspaceStore";
 import { Composer } from "../../composer/Composer";
 import { Sidebar } from "../../layout/Sidebar";
 import { CommandPalette } from "../../modals/CommandPalette";
+import { SettingsModal } from "../../modals/SettingsModal";
 import { FilesDrawer } from "../../review/FilesDrawer";
 import { MarkdownBlock } from "../MarkdownBlock";
 
@@ -241,5 +242,26 @@ describe("v0.2.0 Roam-inspired upgrades", () => {
     });
     rerender(<Sidebar />);
     expect(screen.getByRole("button", { name: "Expand Sidebar" })).toBeInTheDocument();
+  });
+
+  it("displays and clears Default Startup Workspace in SettingsModal", async () => {
+    const saveSpy = vi.spyOn(ipc, "saveAppConfig").mockResolvedValue(undefined);
+    useSettingsStore.setState({
+      settingsOpen: true,
+      config: {
+        ...useSettingsStore.getState().config,
+        defaultWorkspace: "D:\\work\\sandbox",
+      },
+    });
+
+    render(<SettingsModal />);
+    const input = screen.getByLabelText("Default Startup Workspace") as HTMLInputElement;
+    expect(input.value).toBe("D:\\work\\sandbox");
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalled();
+      expect(useSettingsStore.getState().config.defaultWorkspace).toBeNull();
+    });
   });
 });

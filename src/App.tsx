@@ -1,5 +1,5 @@
 import { FileCode2, GitCommitHorizontal, GitCompareArrows } from "lucide-react";
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Composer } from "./components/composer/Composer";
 import { OnboardingView } from "./components/layout/OnboardingView";
 import { ResizeHandle } from "./components/layout/ResizeHandle";
@@ -45,7 +45,7 @@ export default function App() {
     setCommandPaletteOpen,
     setQuitConfirmThreads,
   } = useSettingsStore();
-  const { projects, selectedProjectCwd, refresh: refreshWorkspace } =
+  const { projects, selectedProjectCwd, selectProject, refresh: refreshWorkspace } =
     useWorkspaceStore();
   const {
     threads,
@@ -81,14 +81,62 @@ export default function App() {
 
   const activeThread = activeThreadId ? threads[activeThreadId] : null;
 
+  const startupDoneRef = useRef(false);
   useEffect(() => {
+    if (startupDoneRef.current) return;
+    startupDoneRef.current = true;
     void (async () => {
       await hydrate();
       await refreshWorkspace();
       void refreshPackages();
       void checkOutdated(false);
+
+      // Check any startup quickpi:// URI first; otherwise auto-open Default Startup Workspace
+      const pending = await ipc.takePendingHandoff().catch(() => null);
+      if (pending) {
+        if (pending.sessionFile) {
+          await openHistoricalSession({
+            id: `handoff-${Date.now()}`,
+            sessionFile: pending.sessionFile,
+            cwd: pending.cwd,
+            projectKey: pending.cwd.toLowerCase(),
+            title: "Terminal Handoff",
+            timestamp: new Date().toISOString(),
+            mtimeMs: Date.now(),
+            messageCount: 0,
+            worktreeBranch: null,
+            worktreePath: null,
+            worktreeMissing: false,
+            parentRepoPath: null,
+          });
+        } else {
+          await createNewThread(pending.cwd);
+        }
+        void refreshWorkspace();
+        return;
+      }
+
+      const { config: hydratedCfg, piStatus: hydratedPi } =
+        useSettingsStore.getState();
+      const defaultWs = hydratedCfg.defaultWorkspace?.trim();
+      if (
+        defaultWs &&
+        hydratedPi?.found &&
+        !useThreadStore.getState().activeThreadId
+      ) {
+        selectProject(defaultWs);
+        await createNewThread(defaultWs);
+      }
     })();
-  }, [hydrate, refreshWorkspace, refreshPackages, checkOutdated]);
+  }, [
+    hydrate,
+    refreshWorkspace,
+    refreshPackages,
+    checkOutdated,
+    selectProject,
+    openHistoricalSession,
+    createNewThread,
+  ]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -98,6 +146,7 @@ export default function App() {
       onNewThread: () => {
         const cwd =
           useWorkspaceStore.getState().selectedProjectCwd ??
+          useSettingsStore.getState().config.defaultWorkspace ??
           useWorkspaceStore.getState().projects[0]?.cwd;
         if (cwd) void useThreadStore.getState().createNewThread(cwd);
       },
@@ -159,6 +208,7 @@ export default function App() {
       onHostEvent("quickpi://tray-new-thread", () => {
         const cwd =
           useWorkspaceStore.getState().selectedProjectCwd ??
+          useSettingsStore.getState().config.defaultWorkspace ??
           useWorkspaceStore.getState().projects[0]?.cwd;
         if (cwd) void useThreadStore.getState().createNewThread(cwd);
       }),
@@ -169,10 +219,6 @@ export default function App() {
         void handleHandoffPayload(payload);
       }),
     ];
-
-    void ipc.takePendingHandoff().then((payload) => {
-      if (payload) void handleHandoffPayload(payload);
-    });
 
     async function handleHandoffPayload(payload: {
       cwd: string;
