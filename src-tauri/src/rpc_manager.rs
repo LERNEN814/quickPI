@@ -89,6 +89,14 @@ struct PrewarmedSlot {
     pid: Option<u32>,
 }
 
+enum WorkerRegistration {
+    Claimed(String),
+    Prewarmed {
+        cwd_key: String,
+        trust_args: Vec<String>,
+    },
+}
+
 pub struct RpcManager {
     sink: Arc<dyn RpcSink>,
     workers: Arc<Mutex<HashMap<String, Arc<WorkerHandle>>>>,
@@ -125,7 +133,8 @@ impl RpcManager {
         thread_id_cell: Arc<StdRwLock<String>>,
         claimed: Arc<AtomicBool>,
         alive: Arc<AtomicBool>,
-    ) -> Result<(Arc<WorkerHandle>, Option<u32>), String> {
+        registration: WorkerRegistration,
+    ) -> Result<Arc<WorkerHandle>, String> {
         let mut cmd = Command::new(&resolved.program);
         cmd.args(&resolved.prefix_args);
         cmd.args(["--mode", "rpc"]);
@@ -196,6 +205,32 @@ impl RpcManager {
             guardian: guardian_arc.clone(),
             exited_rx: Mutex::new(Some(exited_rx)),
         });
+
+        // Register into `workers` or `prewarmed` BEFORE spawning the stdout supervisor
+        // so immediate child crashes can never race ahead of map registration.
+        match registration {
+            WorkerRegistration::Claimed(tid) => {
+                self.workers.lock().await.insert(tid, handle.clone());
+            }
+            WorkerRegistration::Prewarmed {
+                cwd_key,
+                trust_args,
+            } => {
+                let prev = self.prewarmed.lock().await.replace(PrewarmedSlot {
+                    cwd_key,
+                    trust_args,
+                    handle: handle.clone(),
+                    thread_id: thread_id_cell.clone(),
+                    claimed: claimed.clone(),
+                    alive: alive.clone(),
+                    #[cfg(test)]
+                    pid,
+                });
+                if let Some(old) = prev {
+                    tokio::spawn(Self::close_worker_handle(old.handle));
+                }
+            }
+        }
 
         // Writer task
         tokio::spawn(async move {
@@ -337,7 +372,7 @@ impl RpcManager {
             let _ = exited_tx.send(());
         });
 
-        Ok((handle, pid))
+        Ok(handle)
     }
 
     pub async fn start_prewarmed(
@@ -361,32 +396,19 @@ impl RpcManager {
         let claimed = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(AtomicBool::new(true));
 
-        let (handle, _pid) = self
+        let handle = self
             .spawn_worker_handle(
                 resolved,
                 &opts,
-                thread_id_cell.clone(),
-                claimed.clone(),
-                alive.clone(),
-            )
-            .await?;
-
-        let prev = {
-            let mut slot = self.prewarmed.lock().await;
-            slot.replace(PrewarmedSlot {
-                cwd_key,
-                trust_args,
-                handle: handle.clone(),
-                thread_id: thread_id_cell,
+                thread_id_cell,
                 claimed,
                 alive,
-                #[cfg(test)]
-                pid: _pid,
-            })
-        };
-        if let Some(old) = prev {
-            tokio::spawn(Self::close_worker_handle(old.handle));
-        }
+                WorkerRegistration::Prewarmed {
+                    cwd_key,
+                    trust_args,
+                },
+            )
+            .await?;
 
         // Auto-expire unclaimed prewarmed worker after 30s so idle memory is never leaked
         let prewarmed_arc = self.prewarmed.clone();
@@ -436,13 +458,17 @@ impl RpcManager {
                 && slot.cwd_key == normalize_windows_path(&opts.cwd)
                 && slot.trust_args == opts.trust_args;
             if can_claim {
-                *slot.thread_id.write().unwrap() = opts.thread_id.clone();
-                slot.claimed.store(true, Ordering::SeqCst);
-                self.workers
-                    .lock()
-                    .await
-                    .insert(opts.thread_id.clone(), slot.handle);
-                return Ok(());
+                // Insert into `workers` BEFORE marking `claimed = true` so the supervisor
+                // task never sees `claimed == true` before the worker entry is registered.
+                let mut workers = self.workers.lock().await;
+                if slot.alive.load(Ordering::SeqCst) {
+                    *slot.thread_id.write().unwrap() = opts.thread_id.clone();
+                    workers.insert(opts.thread_id.clone(), slot.handle);
+                    slot.claimed.store(true, Ordering::SeqCst);
+                    return Ok(());
+                }
+                drop(workers);
+                tokio::spawn(Self::close_worker_handle(slot.handle));
             } else {
                 tokio::spawn(Self::close_worker_handle(slot.handle));
             }
@@ -451,14 +477,15 @@ impl RpcManager {
         let thread_id_cell = Arc::new(StdRwLock::new(opts.thread_id.clone()));
         let claimed = Arc::new(AtomicBool::new(true));
         let alive = Arc::new(AtomicBool::new(true));
-        let (handle, _) = self
-            .spawn_worker_handle(resolved, &opts, thread_id_cell, claimed, alive)
-            .await?;
-
-        self.workers
-            .lock()
-            .await
-            .insert(opts.thread_id.clone(), handle);
+        self.spawn_worker_handle(
+            resolved,
+            &opts,
+            thread_id_cell,
+            claimed,
+            alive,
+            WorkerRegistration::Claimed(opts.thread_id.clone()),
+        )
+        .await?;
 
         Ok(())
     }
