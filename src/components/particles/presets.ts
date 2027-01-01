@@ -25,7 +25,7 @@ export const PARTICLE_PRESETS: Record<ParticlePreset, ParticlePresetConfig> = {
     accent: "#38BDF8",
     secondary: "#818CF8",
     showGrid: false,
-    baseCount: 58,
+    baseCount: 42,
     linkDist: 105,
   },
   telemetry: {
@@ -38,7 +38,7 @@ export const PARTICLE_PRESETS: Record<ParticlePreset, ParticlePresetConfig> = {
     accent: "#22D3EE",
     secondary: "#C084FC",
     showGrid: true,
-    baseCount: 72,
+    baseCount: 50,
     linkDist: 68,
   },
   pulse: {
@@ -51,7 +51,7 @@ export const PARTICLE_PRESETS: Record<ParticlePreset, ParticlePresetConfig> = {
     accent: "#818CF8",
     secondary: "#34D399",
     showGrid: false,
-    baseCount: 44,
+    baseCount: 34,
     linkDist: 0,
   },
   off: {
