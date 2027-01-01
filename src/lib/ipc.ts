@@ -11,6 +11,7 @@ import type {
   AppConfig,
   GitChangesSummary,
   HandoffPayload,
+  InitialPiMetadata,
   InstalledPackage,
   OutdatedStatus,
   PiStatus,
@@ -38,6 +39,10 @@ export const ipc = {
   resolvePiStatus: () => invoke<PiStatus>("resolve_pi_status"),
   getAppConfig: () => invoke<AppConfig>("get_app_config"),
   saveAppConfig: (config: AppConfig) => invoke<void>("save_app_config", { config }),
+  getInitialPiMetadata: () =>
+    invoke<InitialPiMetadata>("get_initial_pi_metadata"),
+  saveCachedPiMetadata: (metadata: Omit<InitialPiMetadata, "source">) =>
+    invoke<void>("save_cached_pi_metadata", { metadata }),
   listProjectsAndSessions: () => invoke<ProjectSummary[]>("list_projects_and_sessions"),
   searchSessions: (query: string, limit = 30) =>
     invoke<SessionSearchHit[]>("search_sessions", { query, limit }),

@@ -361,6 +361,7 @@ export function Composer({
                 availableModels={thread.availableModels}
                 thinkingLevel={thread.thinkingLevel}
                 availableThinkingLevels={thread.availableThinkingLevels}
+                attaching={Boolean(thread.attaching && !thread.attached)}
                 onSelectModel={onSelectModel}
                 onSelectThinking={onSelectThinking}
               />

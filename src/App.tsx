@@ -87,7 +87,8 @@ export default function App() {
     startupDoneRef.current = true;
     void (async () => {
       await hydrate();
-      await refreshWorkspace();
+      // Parallelize workspace scan, packages, and outdated check so they never block default thread startup
+      void refreshWorkspace();
       void refreshPackages();
       void checkOutdated(false);
 
@@ -202,8 +203,11 @@ export default function App() {
       onHostEvent("quickpi://update-log", (ev) => {
         useUpdateStore.getState().appendLog(ev);
       }),
-      onHostEvent("quickpi://sessions-changed", () => {
+      onHostEvent("quickpi://sessions-changed", (payload) => {
         void useWorkspaceStore.getState().refresh();
+        if (payload?.kind === "settings") {
+          void useSettingsStore.getState().refreshInitialPiMetadata();
+        }
       }),
       onHostEvent("quickpi://tray-new-thread", () => {
         const cwd =

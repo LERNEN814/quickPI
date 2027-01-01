@@ -1,4 +1,18 @@
-import type { SessionEntry } from "./pi";
+import type {
+  DiscoverableCommand,
+  PiModel,
+  SessionEntry,
+  ThinkingLevel,
+} from "./pi";
+
+export interface InitialPiMetadata {
+  source: "cache" | "models_json" | "empty";
+  model: PiModel | null;
+  availableModels: PiModel[];
+  thinkingLevel: ThinkingLevel | null;
+  availableThinkingLevels: ThinkingLevel[];
+  commands: DiscoverableCommand[];
+}
 
 export type ParticlePreset = "constellation" | "telemetry" | "pulse" | "off";
 

@@ -3,6 +3,7 @@ import { ipc } from "../lib/ipc";
 import {
   DEFAULT_APP_CONFIG,
   type AppConfig,
+  type InitialPiMetadata,
   type ParticlePreset,
   type PiStatus,
   type RightPaneMode,
@@ -15,6 +16,7 @@ function normKey(p: string): string {
 interface SettingsStore {
   config: AppConfig;
   piStatus: PiStatus | null;
+  initialPiMetadata: InitialPiMetadata | null;
   loaded: boolean;
   rightDrawerMode: RightPaneMode | null;
   terminalOpen: boolean;
@@ -25,6 +27,8 @@ interface SettingsStore {
 
   hydrate: () => Promise<void>;
   refreshPiStatus: () => Promise<void>;
+  refreshInitialPiMetadata: () => Promise<void>;
+  setInitialPiMetadata: (meta: InitialPiMetadata | null) => void;
   setParticlePreset: (preset: ParticlePreset) => Promise<void>;
   setPiExecutablePath: (path: string | null) => Promise<void>;
   setDefaultWorkspace: (path: string | null) => Promise<void>;
@@ -51,6 +55,7 @@ interface SettingsStore {
 export const useSettingsStore = create<SettingsStore>((set, get) => ({
   config: DEFAULT_APP_CONFIG,
   piStatus: null,
+  initialPiMetadata: null,
   loaded: false,
   rightDrawerMode: null,
   terminalOpen: false,
@@ -60,18 +65,26 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   quitConfirmThreads: null,
 
   hydrate: async () => {
-    const [rawConfig, piStatus] = await Promise.all([
+    const [rawConfig, piStatus, initialPiMetadata] = await Promise.all([
       ipc.getAppConfig().catch(() => DEFAULT_APP_CONFIG),
       ipc.resolvePiStatus().catch(() => null),
+      ipc.getInitialPiMetadata().catch(() => null),
     ]);
     const config: AppConfig = { ...DEFAULT_APP_CONFIG, ...rawConfig };
-    set({ config, piStatus, loaded: true });
+    set({ config, piStatus, initialPiMetadata, loaded: true });
   },
 
   refreshPiStatus: async () => {
     const piStatus = await ipc.resolvePiStatus().catch(() => null);
     set({ piStatus });
   },
+
+  refreshInitialPiMetadata: async () => {
+    const initialPiMetadata = await ipc.getInitialPiMetadata().catch(() => null);
+    if (initialPiMetadata) set({ initialPiMetadata });
+  },
+
+  setInitialPiMetadata: (initialPiMetadata) => set({ initialPiMetadata }),
 
   setParticlePreset: async (particlePreset) => {
     const next = { ...get().config, particlePreset };

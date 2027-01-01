@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { ipc } from "../lib/ipc";
+import { useSettingsStore } from "./settingsStore";
 import {
   applyExtensionUiRequest,
   applyRpcEvent,
@@ -34,6 +35,9 @@ export interface ThreadRecord {
   lastMtimeMs: number;
   title: string;
   attached: boolean;
+  attaching?: boolean;
+  pendingModelOverride?: { provider: string; modelId: string } | null;
+  pendingThinkingOverride?: ThinkingLevel | null;
   needsRestartAfterUpdate: boolean;
   workerExited: { exitCode: number | null; stderrTail: string[] } | null;
   model: PiModel | null;
@@ -117,6 +121,12 @@ function makeBlankThread(
   title: string,
   overrides: Partial<ThreadRecord> = {},
 ): ThreadRecord {
+  const initMeta = useSettingsStore.getState().initialPiMetadata;
+  const seededLevels: ThinkingLevel[] =
+    initMeta?.availableThinkingLevels &&
+    initMeta.availableThinkingLevels.length > 0
+      ? initMeta.availableThinkingLevels
+      : ["off", "low", "medium", "high"];
   return {
     id,
     cwd,
@@ -127,13 +137,16 @@ function makeBlankThread(
     lastMtimeMs: 0,
     title,
     attached: false,
+    attaching: false,
+    pendingModelOverride: null,
+    pendingThinkingOverride: null,
     needsRestartAfterUpdate: false,
     workerExited: null,
-    model: null,
-    availableModels: [],
-    thinkingLevel: "medium",
-    availableThinkingLevels: ["off", "low", "medium", "high"],
-    commands: [],
+    model: initMeta?.model ?? null,
+    availableModels: initMeta?.availableModels ?? [],
+    thinkingLevel: initMeta?.thinkingLevel ?? "medium",
+    availableThinkingLevels: seededLevels,
+    commands: initMeta?.commands ?? [],
     stats: null,
     tree: null,
     changes: null,
@@ -235,6 +248,25 @@ export const useThreadStore = create<ThreadStore>((set, get) => ({
   },
 
   createNewThread: async (cwd, opts) => {
+    if (!opts?.useWorktree && !opts?.forkFrom) {
+      const targetKey = normalizeSessionKey(cwd);
+      const existingBlank = Object.values(get().threads).find(
+        (t) =>
+          !t.sessionFile &&
+          !t.worktreeBranch &&
+          !t.worktreeMissing &&
+          !t.workerExited &&
+          t.stream.messages.length === 0 &&
+          !t.stream.isStreaming &&
+          !t.draft.trim() &&
+          normalizeSessionKey(t.cwd) === targetKey,
+      );
+      if (existingBlank) {
+        get().selectThread(existingBlank.id);
+        return existingBlank.id;
+      }
+    }
+
     let targetCwd = cwd;
     let worktreeBranch: string | null = null;
     let parentRepoPath: string | null = null;
@@ -277,6 +309,17 @@ export const useThreadStore = create<ThreadStore>((set, get) => ({
       const thread = get().threads[threadId];
       if (!thread || thread.worktreeMissing) return false;
       if (thread.attached && !thread.workerExited) return true;
+
+      set((s) => {
+        const cur = s.threads[threadId];
+        if (!cur) return s;
+        return {
+          threads: {
+            ...s.threads,
+            [threadId]: { ...cur, attaching: true },
+          },
+        };
+      });
 
       // External writer guard: reload entries if file changed externally while idle
       if (thread.sessionFile) {
@@ -339,6 +382,16 @@ export const useThreadStore = create<ThreadStore>((set, get) => ({
       return true;
     })().finally(() => {
       inFlightAttach.delete(threadId);
+      set((s) => {
+        const cur = s.threads[threadId];
+        if (!cur || !cur.attaching) return s;
+        return {
+          threads: {
+            ...s.threads,
+            [threadId]: { ...cur, attaching: false },
+          },
+        };
+      });
     });
 
     inFlightAttach.set(threadId, task);
@@ -453,45 +506,129 @@ export const useThreadStore = create<ThreadStore>((set, get) => ({
   },
 
   setModel: async (threadId, provider, modelId) => {
+    // Apply optimistic selection immediately so ModelPicker feels instant even while warming up
+    set((s) => {
+      const cur = s.threads[threadId];
+      if (!cur) return s;
+      const matched = cur.availableModels.find(
+        (m) => m.provider === provider && m.id === modelId,
+      );
+      const nextModel: PiModel = matched ?? {
+        id: modelId,
+        name: modelId,
+        provider,
+      };
+      return {
+        threads: {
+          ...s.threads,
+          [threadId]: {
+            ...cur,
+            model: nextModel,
+            pendingModelOverride: { provider, modelId },
+          },
+        },
+      };
+    });
+
     const ok = await get().ensureAttached(threadId);
     if (!ok) return;
+
+    // If hydrateLiveMetadata already reconciled this exact override, skip duplicate RPC
+    const latest = get().threads[threadId];
+    if (
+      latest?.pendingModelOverride &&
+      (latest.pendingModelOverride.provider !== provider ||
+        latest.pendingModelOverride.modelId !== modelId)
+    ) {
+      return;
+    }
+    if (!latest?.pendingModelOverride) {
+      return;
+    }
+
     const res = await ipc.threadSendRpc<PiModel>(threadId, {
       type: "set_model",
       provider,
       modelId,
     });
     if (res.success && res.data) {
-      const lvls = await ipc.threadSendRpc<{ levels: ThinkingLevel[] }>(threadId, {
-        type: "get_available_thinking_levels",
-      });
-      set((s) => ({
-        threads: {
-          ...s.threads,
-          [threadId]: {
-            ...s.threads[threadId],
-            model: res.data ?? s.threads[threadId].model,
-            availableThinkingLevels:
-              lvls.data?.levels ?? s.threads[threadId].availableThinkingLevels,
+      const lvls = await ipc
+        .threadSendRpc<{ levels: ThinkingLevel[] }>(threadId, {
+          type: "get_available_thinking_levels",
+        })
+        .catch(() => null);
+      set((s) => {
+        const cur = s.threads[threadId];
+        if (!cur) return s;
+        const stillSame =
+          cur.pendingModelOverride?.provider === provider &&
+          cur.pendingModelOverride?.modelId === modelId;
+        return {
+          threads: {
+            ...s.threads,
+            [threadId]: {
+              ...cur,
+              model: stillSame ? (res.data ?? cur.model) : cur.model,
+              availableThinkingLevels:
+                lvls?.data?.levels ?? cur.availableThinkingLevels,
+              pendingModelOverride: stillSame
+                ? null
+                : cur.pendingModelOverride,
+            },
           },
-        },
-      }));
+        };
+      });
+      persistMetadataCache(get().threads[threadId]);
     }
   },
 
   setThinkingLevel: async (threadId, level) => {
+    set((s) => {
+      const cur = s.threads[threadId];
+      if (!cur) return s;
+      return {
+        threads: {
+          ...s.threads,
+          [threadId]: {
+            ...cur,
+            thinkingLevel: level,
+            pendingThinkingOverride: level,
+          },
+        },
+      };
+    });
+
     const ok = await get().ensureAttached(threadId);
     if (!ok) return;
+
+    const latest = get().threads[threadId];
+    if (latest?.pendingThinkingOverride !== level) {
+      return;
+    }
+
     const res = await ipc.threadSendRpc(threadId, {
       type: "set_thinking_level",
       level,
     });
     if (res.success) {
-      set((s) => ({
-        threads: {
-          ...s.threads,
-          [threadId]: { ...s.threads[threadId], thinkingLevel: level },
-        },
-      }));
+      set((s) => {
+        const cur = s.threads[threadId];
+        if (!cur) return s;
+        const stillSame = cur.pendingThinkingOverride === level;
+        return {
+          threads: {
+            ...s.threads,
+            [threadId]: {
+              ...cur,
+              thinkingLevel: stillSame ? level : cur.thinkingLevel,
+              pendingThinkingOverride: stillSame
+                ? null
+                : cur.pendingThinkingOverride,
+            },
+          },
+        };
+      });
+      persistMetadataCache(get().threads[threadId]);
     }
   },
 
@@ -726,19 +863,40 @@ async function hydrateStats(
   }
 }
 
+function persistMetadataCache(thread: ThreadRecord | undefined) {
+  if (!thread || thread.availableModels.length === 0) return;
+  const payload = {
+    model: thread.model,
+    availableModels: thread.availableModels,
+    thinkingLevel: thread.thinkingLevel,
+    availableThinkingLevels: thread.availableThinkingLevels,
+    commands: thread.commands,
+  };
+  useSettingsStore.getState().setInitialPiMetadata({
+    source: "cache",
+    ...payload,
+  });
+  if (typeof ipc.saveCachedPiMetadata === "function") {
+    void ipc.saveCachedPiMetadata(payload).catch(() => {});
+  }
+}
+
 async function hydrateLiveMetadata(
   threadId: string,
   set: (fn: (s: ThreadStore) => Partial<ThreadStore>) => void,
   get: () => ThreadStore,
   forceReloadMessages = false,
 ) {
-  const [stateRes, modelsRes, levelsRes, cmdsRes, statsRes] = await Promise.all([
-    ipc.threadSendRpc<{
-      model?: PiModel;
-      thinkingLevel?: ThinkingLevel;
-      sessionFile?: string;
-      sessionName?: string;
-    }>(threadId, { type: "get_state" }).catch(() => null),
+  // Fast Tier: prioritize model & thinking controls immediately
+  const [stateRes, modelsRes, levelsRes] = await Promise.all([
+    ipc
+      .threadSendRpc<{
+        model?: PiModel;
+        thinkingLevel?: ThinkingLevel;
+        sessionFile?: string;
+        sessionName?: string;
+      }>(threadId, { type: "get_state" })
+      .catch(() => null),
     ipc
       .threadSendRpc<{ models: PiModel[] }>(threadId, {
         type: "get_available_models",
@@ -749,6 +907,109 @@ async function hydrateLiveMetadata(
         type: "get_available_thinking_levels",
       })
       .catch(() => null),
+  ]);
+
+  set((s) => {
+    const t = s.threads[threadId];
+    if (!t) return s;
+    const hasPendingModel = Boolean(t.pendingModelOverride);
+    const hasPendingThinking = Boolean(t.pendingThinkingOverride);
+    return {
+      threads: {
+        ...s.threads,
+        [threadId]: {
+          ...t,
+          model: hasPendingModel ? t.model : (stateRes?.data?.model ?? t.model),
+          thinkingLevel: hasPendingThinking
+            ? t.thinkingLevel
+            : (stateRes?.data?.thinkingLevel ?? t.thinkingLevel),
+          sessionFile: stateRes?.data?.sessionFile ?? t.sessionFile,
+          title: stateRes?.data?.sessionName || t.title,
+          availableModels: modelsRes?.data?.models ?? t.availableModels,
+          availableThinkingLevels: hasPendingModel
+            ? t.availableThinkingLevels
+            : (levelsRes?.data?.levels ?? t.availableThinkingLevels),
+        },
+      },
+    };
+  });
+
+  // Reconcile any optimistic user selections made during startup warm-up
+  const pendingModel = get().threads[threadId]?.pendingModelOverride;
+  if (pendingModel) {
+    const setRes = await ipc
+      .threadSendRpc<PiModel>(threadId, {
+        type: "set_model",
+        provider: pendingModel.provider,
+        modelId: pendingModel.modelId,
+      })
+      .catch(() => null);
+    const nextLvls = await ipc
+      .threadSendRpc<{ levels: ThinkingLevel[] }>(threadId, {
+        type: "get_available_thinking_levels",
+      })
+      .catch(() => null);
+    set((s) => {
+      const cur = s.threads[threadId];
+      if (!cur) return s;
+      const stillSame =
+        cur.pendingModelOverride?.provider === pendingModel.provider &&
+        cur.pendingModelOverride?.modelId === pendingModel.modelId;
+      return {
+        threads: {
+          ...s.threads,
+          [threadId]: {
+            ...cur,
+            model:
+              stillSame && setRes?.success && setRes.data
+                ? setRes.data
+                : cur.model,
+            availableThinkingLevels:
+              nextLvls?.data?.levels ?? cur.availableThinkingLevels,
+            pendingModelOverride: stillSame ? null : cur.pendingModelOverride,
+          },
+        },
+      };
+    });
+  }
+
+  const pendingThinking = get().threads[threadId]?.pendingThinkingOverride;
+  if (pendingThinking) {
+    const thinkRes = await ipc
+      .threadSendRpc(threadId, {
+        type: "set_thinking_level",
+        level: pendingThinking,
+      })
+      .catch(() => null);
+    set((s) => {
+      const cur = s.threads[threadId];
+      if (!cur) return s;
+      const stillSame = cur.pendingThinkingOverride === pendingThinking;
+      return {
+        threads: {
+          ...s.threads,
+          [threadId]: {
+            ...cur,
+            thinkingLevel:
+              stillSame && thinkRes?.success
+                ? pendingThinking
+                : cur.thinkingLevel,
+            pendingThinkingOverride: stillSame
+              ? null
+              : cur.pendingThinkingOverride,
+          },
+        },
+      };
+    });
+  }
+
+  persistMetadataCache(get().threads[threadId]);
+
+  // Background Tier: non-blocking commands, session stats, and historical messages sync
+  const needsMessages =
+    forceReloadMessages ||
+    (get().threads[threadId]?.stream.messages.length ?? 0) === 0;
+  const [cmdsRes, statsRes, msgsRes] = await Promise.all([
     ipc
       .threadSendRpc<{ commands: DiscoverableCommand[] }>(threadId, {
         type: "get_commands",
@@ -757,49 +1018,39 @@ async function hydrateLiveMetadata(
     ipc
       .threadSendRpc<SessionStats>(threadId, { type: "get_session_stats" })
       .catch(() => null),
+    needsMessages
+      ? ipc
+          .threadSendRpc<{ messages: unknown[] }>(threadId, {
+            type: "get_messages",
+          })
+          .catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   set((s) => {
-    const t = s.threads[threadId];
-    if (!t) return s;
+    const cur = s.threads[threadId];
+    if (!cur) return s;
     return {
       threads: {
         ...s.threads,
         [threadId]: {
-          ...t,
-          model: stateRes?.data?.model ?? t.model,
-          thinkingLevel: stateRes?.data?.thinkingLevel ?? t.thinkingLevel,
-          sessionFile: stateRes?.data?.sessionFile ?? t.sessionFile,
-          title: stateRes?.data?.sessionName || t.title,
-          availableModels: modelsRes?.data?.models ?? t.availableModels,
-          availableThinkingLevels:
-            levelsRes?.data?.levels ?? t.availableThinkingLevels,
-          commands: cmdsRes?.data?.commands ?? t.commands,
-          stats: statsRes?.data ?? t.stats,
+          ...cur,
+          commands: cmdsRes?.data?.commands ?? cur.commands,
+          stats: statsRes?.data ?? cur.stats,
+          stream:
+            msgsRes?.success && Array.isArray(msgsRes.data?.messages)
+              ? {
+                  ...cur.stream,
+                  messages: msgsRes.data
+                    .messages as ThreadRecord["stream"]["messages"],
+                }
+              : cur.stream,
         },
       },
     };
   });
 
-  // Ensure historical or forked/cloned messages stay synced
-  const t = get().threads[threadId];
-  if (t && (forceReloadMessages || t.stream.messages.length === 0)) {
-    const msgs = await ipc
-      .threadSendRpc<{ messages: unknown[] }>(threadId, { type: "get_messages" })
-      .catch(() => null);
-    if (msgs?.success && Array.isArray(msgs.data?.messages)) {
-      set((s) => ({
-        threads: {
-          ...s.threads,
-          [threadId]: {
-            ...s.threads[threadId],
-            stream: {
-              ...s.threads[threadId].stream,
-              messages: msgs.data!.messages as ThreadRecord["stream"]["messages"],
-            },
-          },
-        },
-      }));
-    }
+  if (cmdsRes?.data?.commands) {
+    persistMetadataCache(get().threads[threadId]);
   }
 }

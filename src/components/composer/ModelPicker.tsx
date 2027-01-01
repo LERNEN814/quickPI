@@ -5,6 +5,7 @@ interface ModelPickerProps {
   availableModels: PiModel[];
   thinkingLevel: ThinkingLevel;
   availableThinkingLevels: ThinkingLevel[];
+  attaching?: boolean;
   onSelectModel: (provider: string, modelId: string) => void;
   onSelectThinking: (level: ThinkingLevel) => void;
 }
@@ -14,6 +15,7 @@ export function ModelPicker({
   availableModels,
   thinkingLevel,
   availableThinkingLevels,
+  attaching = false,
   onSelectModel,
   onSelectThinking,
 }: ModelPickerProps) {
@@ -21,6 +23,13 @@ export function ModelPicker({
 
   return (
     <div className="flex items-center gap-1.5">
+      {attaching && (
+        <span
+          aria-label="Connecting Pi worker"
+          title="Connecting Pi worker..."
+          className="w-1.5 h-1.5 rounded-full bg-sky-400 qp-pulse-glow shrink-0"
+        />
+      )}
       <select
         aria-label="Model"
         value={currentValue}
