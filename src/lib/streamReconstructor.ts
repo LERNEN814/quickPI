@@ -172,6 +172,7 @@ export function applyRpcEvent(
         retryNotice: null,
         pendingDialogs: [],
         activeTurnStartMs: null,
+        latestUsage: null,
       };
 
     case "message_start": {
@@ -180,6 +181,7 @@ export function applyRpcEvent(
         return {
           ...state,
           activeTurnStartMs: Date.now(),
+          latestUsage: null,
           streamingMessage: {
             ...(msg as AssistantMessage),
             content: Array.isArray((msg as AssistantMessage).content)
@@ -353,6 +355,7 @@ export function applyRpcEvent(
         messages: [...state.messages, committedMsg],
         streamingMessage: isAssistant ? null : state.streamingMessage,
         activeTurnStartMs: isAssistant ? null : state.activeTurnStartMs,
+        latestUsage: isAssistant ? null : state.latestUsage,
         toolRuns: nextToolRuns,
         lastError: nextError,
         liveBashOutput: msg.role === "bashExecution" ? "" : state.liveBashOutput,

@@ -472,15 +472,32 @@ async fn query_deepseek(
         }
     }
 
+    if is_available.is_none() && balances.is_empty() {
+        return ProviderBalanceSnapshot {
+            status: "error".to_string(),
+            error: Some("Unexpected DeepSeek balance response".to_string()),
+            ..base_snap
+        };
+    }
+
+    let parse_bal = |b: &BalanceCurrencyInfo| b.total_balance.parse::<f64>().unwrap_or(0.0);
+
+    // Prefer positive CNY -> any positive currency -> CNY -> first entry
     let primary = balances
         .iter()
-        .find(|b| b.currency.eq_ignore_ascii_case("CNY"))
+        .find(|b| b.currency.eq_ignore_ascii_case("CNY") && parse_bal(b) > 0.0)
+        .or_else(|| balances.iter().find(|b| parse_bal(b) > 0.0))
+        .or_else(|| {
+            balances
+                .iter()
+                .find(|b| b.currency.eq_ignore_ascii_case("CNY"))
+        })
         .or_else(|| balances.first())
         .cloned();
 
     let (primary_currency, primary_balance, numeric_val) = match primary {
         Some(p) => {
-            let n = p.total_balance.parse::<f64>().unwrap_or(0.0);
+            let n = parse_bal(&p);
             (Some(p.currency), Some(p.total_balance), n)
         }
         None => (None, None, 0.0),
@@ -974,5 +991,59 @@ mod tests {
         let cleared = set_opencode_api_key(&secrets, None).unwrap();
         assert!(!cleared.configured);
         assert!(cleared.masked_hint.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_deepseek_multicurrency_usd_fallback_and_empty_200_error() {
+        let tmp = tempdir().unwrap();
+        let agent_dir = tmp.path().join("agent");
+        fs::create_dir_all(&agent_dir).unwrap();
+        let secrets = tmp.path().join("quickpi").join("balance_secrets.json");
+        fs::write(
+            agent_dir.join("models.json"),
+            r#"{"providers":{"ds":{"baseUrl":"https://api.deepseek.com","apiKey":"sk-test-12345678"}}}"#,
+        )
+        .unwrap();
+
+        // Multi-currency: CNY is 0.00, USD is 25.00, is_available is true -> must select USD and status "ok"
+        let mut r_multi = HashMap::new();
+        r_multi.insert(
+            "/user/balance".into(),
+            (
+                200,
+                r#"{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"0.00","granted_balance":"0.00","topped_up_balance":"0.00"},{"currency":"USD","total_balance":"25.00","granted_balance":"0.00","topped_up_balance":"25.00"}]}"#.into(),
+            ),
+        );
+        let (b1, h1) = spawn_mock_http_server(r_multi).await;
+        let o1 = query_all_balances(
+            &agent_dir,
+            &secrets,
+            &BalanceEndpoints {
+                deepseek_balance_url: format!("{b1}/user/balance"),
+                ..Default::default()
+            },
+        )
+        .await;
+        h1.abort();
+        assert_eq!(o1.providers[0].primary_currency.as_deref(), Some("USD"));
+        assert_eq!(o1.providers[0].primary_balance.as_deref(), Some("25.00"));
+        assert_eq!(o1.providers[0].status, "ok");
+
+        // Unexpected empty HTTP 200 JSON -> must report "error", NOT "exhausted"
+        let mut r_empty = HashMap::new();
+        r_empty.insert("/user/balance".into(), (200, "{}".into()));
+        let (b2, h2) = spawn_mock_http_server(r_empty).await;
+        let o2 = query_all_balances(
+            &agent_dir,
+            &secrets,
+            &BalanceEndpoints {
+                deepseek_balance_url: format!("{b2}/user/balance"),
+                ..Default::default()
+            },
+        )
+        .await;
+        h2.abort();
+        assert_eq!(o2.providers[0].status, "error");
+        assert!(o2.providers[0].error.is_some());
     }
 }

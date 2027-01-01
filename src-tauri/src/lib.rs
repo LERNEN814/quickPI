@@ -224,7 +224,7 @@ async fn get_app_config(state: State<'_, AppState>) -> Result<AppConfig, String>
 
 #[tauri::command]
 async fn save_app_config(state: State<'_, AppState>, config: AppConfig) -> Result<(), String> {
-    state.config_store.save(&config)
+    state.config_store.save_preserving_runtime_cache(config)
 }
 
 #[tauri::command]

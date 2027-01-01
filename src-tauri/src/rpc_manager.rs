@@ -434,6 +434,24 @@ impl RpcManager {
         Ok(())
     }
 
+    async fn try_claim_slot_dekker(&self, slot: PrewarmedSlot, thread_id: &str) -> bool {
+        // Standard SeqCst Dekker handshake paired with supervisor's:
+        //   supervisor: alive.store(false, SeqCst) -> claimed.load(SeqCst)
+        //   claimer:    workers.insert -> claimed.store(true, SeqCst) -> alive.load(SeqCst)
+        let mut workers = self.workers.lock().await;
+        *slot.thread_id.write().unwrap() = thread_id.to_string();
+        workers.insert(thread_id.to_string(), slot.handle.clone());
+        slot.claimed.store(true, Ordering::SeqCst);
+        if slot.alive.load(Ordering::SeqCst) {
+            return true;
+        }
+        // Died concurrently: remove while still holding `workers` so supervisor cannot emit bogus exit
+        workers.remove(thread_id);
+        drop(workers);
+        tokio::spawn(Self::close_worker_handle(slot.handle));
+        false
+    }
+
     pub async fn start_thread(
         &self,
         resolved: &ResolvedPi,
@@ -458,17 +476,9 @@ impl RpcManager {
                 && slot.cwd_key == normalize_windows_path(&opts.cwd)
                 && slot.trust_args == opts.trust_args;
             if can_claim {
-                // Insert into `workers` BEFORE marking `claimed = true` so the supervisor
-                // task never sees `claimed == true` before the worker entry is registered.
-                let mut workers = self.workers.lock().await;
-                if slot.alive.load(Ordering::SeqCst) {
-                    *slot.thread_id.write().unwrap() = opts.thread_id.clone();
-                    workers.insert(opts.thread_id.clone(), slot.handle);
-                    slot.claimed.store(true, Ordering::SeqCst);
+                if self.try_claim_slot_dekker(slot, &opts.thread_id).await {
                     return Ok(());
                 }
-                drop(workers);
-                tokio::spawn(Self::close_worker_handle(slot.handle));
             } else {
                 tokio::spawn(Self::close_worker_handle(slot.handle));
             }
@@ -1082,5 +1092,41 @@ process.stdin.on('end', () => process.exit(0));
         assert!(mgr.prewarmed_pid_for_test().await.is_some());
         mgr.shutdown_all().await;
         assert!(mgr.prewarmed_pid_for_test().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_dekker_claim_removes_worker_when_alive_flips_false_after_claimed_store() {
+        let sink = Arc::new(TestSink::default());
+        let mgr = RpcManager::new(sink.clone());
+        let handle = Arc::new(WorkerHandle {
+            stdin_tx: Mutex::new(None),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            is_streaming: Arc::new(AtomicBool::new(false)),
+            child: Arc::new(Mutex::new(None)),
+            guardian: Arc::new(Mutex::new(None)),
+            exited_rx: Mutex::new(None),
+        });
+        let alive = Arc::new(AtomicBool::new(false));
+        let claimed = Arc::new(AtomicBool::new(false));
+        let slot = PrewarmedSlot {
+            cwd_key: "c:\\demo".into(),
+            trust_args: vec![],
+            handle,
+            thread_id: Arc::new(StdRwLock::new("prewarm-1".into())),
+            claimed: claimed.clone(),
+            alive,
+            pid: None,
+        };
+
+        let ok = mgr.try_claim_slot_dekker(slot, "t-dead").await;
+        assert!(!ok, "dead slot must not be claimed");
+        assert!(
+            !mgr.has_worker("t-dead").await,
+            "dead worker must not remain registered in workers map"
+        );
+        assert!(
+            claimed.load(Ordering::SeqCst),
+            "Dekker protocol must store claimed=true before re-checking alive"
+        );
     }
 }

@@ -295,4 +295,185 @@ describe("0ms metadata hydration and optimistic model/thinking selection", () =>
     expect(screen.getByLabelText("Model")).not.toBeDisabled();
     expect(screen.getByLabelText("Thinking level")).not.toBeDisabled();
   });
+
+  it("resolves ensureAttached after Fast Tier without blocking on slow get_commands and never clobbers live messages", async () => {
+    vi.spyOn(ipc, "checkProjectTrust").mockResolvedValue({
+      status: "no_protected_resources",
+      canonicalPath: "e:\\project\\quickpi\\workspace",
+      source: null,
+      resources: [],
+    });
+    vi.spyOn(ipc, "threadStart").mockResolvedValue(undefined);
+    vi.spyOn(ipc, "gitGetChanges").mockResolvedValue({
+      isGitRepo: false,
+      branch: null,
+      isWorktree: false,
+      baseRef: null,
+      baseSha: null,
+      files: [],
+      totalAdditions: 0,
+      totalDeletions: 0,
+      dirtyWorkingTree: false,
+    });
+    vi.spyOn(ipc, "saveCachedPiMetadata").mockResolvedValue(undefined);
+
+    let releaseCommands!: () => void;
+    let getMessagesCalled = false;
+    vi.spyOn(ipc, "threadSendRpc").mockImplementation(async (_tid, cmd) => {
+      const c = cmd as Record<string, unknown>;
+      if (c.type === "get_commands") {
+        await new Promise<void>((r) => {
+          releaseCommands = r;
+        });
+        return {
+          type: "response",
+          command: "get_commands",
+          success: true,
+          data: { commands: [{ name: "plan", source: "skill" }] },
+        };
+      }
+      if (c.type === "get_messages") {
+        getMessagesCalled = true;
+        return {
+          type: "response",
+          command: "get_messages",
+          success: true,
+          data: { messages: [] },
+        };
+      }
+      if (c.type === "get_available_models") {
+        return {
+          type: "response",
+          command: "get_available_models",
+          success: true,
+          data: {
+            models:
+              useSettingsStore.getState().initialPiMetadata?.availableModels ??
+              [],
+          },
+        };
+      }
+      if (c.type === "get_available_thinking_levels") {
+        return {
+          type: "response",
+          command: "get_available_thinking_levels",
+          success: true,
+          data: { levels: ["off", "high", "max"] },
+        };
+      }
+      return {
+        type: "response",
+        command: String(c.type),
+        success: true,
+        data: {},
+      };
+    });
+
+    // Must resolve even while get_commands has NOT resolved yet
+    const tid = await useThreadStore
+      .getState()
+      .createNewThread("E:\\Project\\quickPI\\workspace");
+    expect(tid).toBeTruthy();
+    expect(useThreadStore.getState().threads[tid!].attaching).toBe(false);
+    expect(getMessagesCalled).toBe(false);
+
+    releaseCommands?.();
+  });
+
+  it("clamps thinkingLevel when switching to non-reasoning model and clears pending overrides on failed RPC", async () => {
+    vi.spyOn(ipc, "checkProjectTrust").mockResolvedValue({
+      status: "no_protected_resources",
+      canonicalPath: "e:\\project\\quickpi\\workspace",
+      source: null,
+      resources: [],
+    });
+    vi.spyOn(ipc, "threadStart").mockResolvedValue(undefined);
+    vi.spyOn(ipc, "gitGetChanges").mockResolvedValue({
+      isGitRepo: false,
+      branch: null,
+      isWorktree: false,
+      baseRef: null,
+      baseSha: null,
+      files: [],
+      totalAdditions: 0,
+      totalDeletions: 0,
+      dirtyWorkingTree: false,
+    });
+    vi.spyOn(ipc, "saveCachedPiMetadata").mockResolvedValue(undefined);
+
+    const nonReasoningModel = {
+      id: "deepseek-chat",
+      name: "DeepSeek Chat",
+      provider: "cc-switch-deep-seek",
+      reasoning: false,
+    };
+
+    vi.spyOn(ipc, "threadSendRpc").mockImplementation(async (_tid, cmd) => {
+      const c = cmd as Record<string, unknown>;
+      if (c.type === "get_available_models") {
+        return {
+          type: "response",
+          command: "get_available_models",
+          success: true,
+          data: {
+            models: [
+              ...(useSettingsStore.getState().initialPiMetadata
+                ?.availableModels ?? []),
+              nonReasoningModel,
+            ],
+          },
+        };
+      }
+      if (c.type === "set_model") {
+        return {
+          type: "response",
+          command: "set_model",
+          success: true,
+          data: nonReasoningModel,
+        };
+      }
+      if (c.type === "get_available_thinking_levels") {
+        return {
+          type: "response",
+          command: "get_available_thinking_levels",
+          success: true,
+          data: { levels: ["off"] },
+        };
+      }
+      if (c.type === "set_thinking_level") {
+        return {
+          type: "response",
+          command: "set_thinking_level",
+          success: false,
+          error: "unsupported thinking level",
+        };
+      }
+      return {
+        type: "response",
+        command: String(c.type),
+        success: true,
+        data: {},
+      };
+    });
+
+    const tid = (await useThreadStore
+      .getState()
+      .createNewThread("E:\\Project\\quickPI\\workspace"))!;
+
+    // Switch to non-reasoning model -> thinkingLevel must clamp from "high" to "off"
+    await useThreadStore
+      .getState()
+      .setModel(tid, "cc-switch-deep-seek", "deepseek-chat");
+    expect(useThreadStore.getState().threads[tid].availableThinkingLevels).toEqual([
+      "off",
+    ]);
+    expect(useThreadStore.getState().threads[tid].thinkingLevel).toBe("off");
+
+    // Failed set_thinking_level must clear pendingThinkingOverride and revert thinkingLevel
+    await useThreadStore.getState().setThinkingLevel(tid, "max");
+    expect(
+      useThreadStore.getState().threads[tid].pendingThinkingOverride,
+    ).toBeNull();
+    expect(useThreadStore.getState().threads[tid].thinkingLevel).toBe("off");
+  });
 });

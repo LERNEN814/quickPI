@@ -284,4 +284,54 @@ describe("DSH-style threadMetrics derivation and Composer telemetry bar", () => 
     expect(bar.textContent).toContain("Cache 98%");
     expect(bar.textContent).toContain("3%");
   });
+
+  it("does not double-count previous turn usage during turn 2 streaming before turn 2 usage arrives", () => {
+    let st = createInitialStreamState();
+    const turn1Usage = {
+      input: 200,
+      output: 100,
+      cacheRead: 700,
+      cacheWrite: 0,
+      totalTokens: 1000,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    };
+
+    // Turn 1 streams and finishes with usage
+    st = applyRpcEvent(st, {
+      type: "message_start",
+      message: { role: "assistant", content: [], timestamp: 1000 },
+    });
+    st = applyRpcEvent(st, {
+      type: "message_update",
+      usage: turn1Usage,
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "hi" },
+    });
+    st = applyRpcEvent(st, {
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "hi" }],
+        usage: turn1Usage,
+        durationMs: 500,
+        timestamp: 1500,
+      },
+    });
+
+    // Turn 2 starts streaming text before its own usage arrives
+    st = applyRpcEvent(st, {
+      type: "message_start",
+      message: { role: "assistant", content: [], timestamp: 2000 },
+    });
+    st = applyRpcEvent(st, {
+      type: "message_update",
+      assistantMessageEvent: {
+        type: "text_delta",
+        contentIndex: 0,
+        delta: "thinking...",
+      },
+    });
+
+    const metrics = deriveThreadMetrics(makeThread({ stream: st }));
+    expect(metrics.totalTokens).toBe(1000);
+  });
 });

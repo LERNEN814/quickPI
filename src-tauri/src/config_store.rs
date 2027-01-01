@@ -245,6 +245,13 @@ impl ConfigStore {
         self.save_unlocked(cfg)
     }
 
+    pub fn save_preserving_runtime_cache(&self, mut cfg: AppConfig) -> Result<(), String> {
+        let _guard = self.lock.lock().map_err(|_| "Config lock poisoned".to_string())?;
+        let existing = self.load_unlocked().unwrap_or_default();
+        cfg.cached_pi_metadata = existing.cached_pi_metadata;
+        self.save_unlocked(&cfg)
+    }
+
     pub fn update<F>(&self, f: F) -> Result<AppConfig, String>
     where
         F: FnOnce(&mut AppConfig),
@@ -342,5 +349,41 @@ mod tests {
         assert_eq!(loaded.sidebar_width, None);
         assert!(loaded.balance_config.enabled);
         assert!(loaded.balance_config.auto_refresh_after_turn);
+    }
+
+    #[test]
+    fn test_save_preserving_runtime_cache_keeps_cached_pi_metadata() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::new(dir.path().join("config.json"));
+        store
+            .update(|cfg| {
+                cfg.cached_pi_metadata = Some(CachedPiMetadata {
+                    models_mtime_ms: 123,
+                    settings_mtime_ms: 456,
+                    model: Some(serde_json::json!({"provider":"ds","id":"m1"})),
+                    available_models: vec![serde_json::json!({"provider":"ds","id":"m1"})],
+                    thinking_level: Some("high".into()),
+                    available_thinking_levels: vec!["off".into(), "high".into()],
+                    commands: vec![serde_json::json!({"name":"plan","source":"skill"})],
+                });
+            })
+            .unwrap();
+
+        // Frontend sends AppConfig without cached_pi_metadata (None) after resizing sidebar
+        let mut frontend_cfg = AppConfig::default();
+        frontend_cfg.sidebar_width = Some(300);
+        assert!(frontend_cfg.cached_pi_metadata.is_none());
+
+        store
+            .save_preserving_runtime_cache(frontend_cfg)
+            .unwrap();
+
+        let reloaded = store.load().unwrap();
+        assert_eq!(reloaded.sidebar_width, Some(300));
+        let cached = reloaded
+            .cached_pi_metadata
+            .expect("cached_pi_metadata must survive frontend save_app_config");
+        assert_eq!(cached.models_mtime_ms, 123);
+        assert_eq!(cached.commands.len(), 1);
     }
 }
