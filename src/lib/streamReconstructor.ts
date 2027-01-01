@@ -62,6 +62,7 @@ export interface ThreadStreamState {
   thinkingLevelOverride: ThinkingLevel | null;
   liveBashOutput: string;
   latestUsage: Usage | null;
+  activeTurnStartMs?: number | null;
 }
 
 function extractTextFromResult(
@@ -123,6 +124,7 @@ export function createInitialStreamState(
     thinkingLevelOverride: null,
     liveBashOutput: "",
     latestUsage: null,
+    activeTurnStartMs: null,
   };
 }
 
@@ -169,6 +171,7 @@ export function applyRpcEvent(
         streamingMessage: null,
         retryNotice: null,
         pendingDialogs: [],
+        activeTurnStartMs: null,
       };
 
     case "message_start": {
@@ -176,6 +179,7 @@ export function applyRpcEvent(
       if (msg && msg.role === "assistant") {
         return {
           ...state,
+          activeTurnStartMs: Date.now(),
           streamingMessage: {
             ...(msg as AssistantMessage),
             content: Array.isArray((msg as AssistantMessage).content)
@@ -335,10 +339,20 @@ export function applyRpcEvent(
         isAssistant && (msg as AssistantMessage).stopReason === "error"
           ? (msg as AssistantMessage).errorMessage ?? "Assistant request failed"
           : state.lastError;
+      const committedMsg: AgentMessage =
+        isAssistant &&
+        typeof (msg as AssistantMessage).durationMs !== "number" &&
+        state.activeTurnStartMs != null
+          ? {
+              ...(msg as AssistantMessage),
+              durationMs: Math.max(1, Date.now() - state.activeTurnStartMs),
+            }
+          : msg;
       return {
         ...state,
-        messages: [...state.messages, msg],
+        messages: [...state.messages, committedMsg],
         streamingMessage: isAssistant ? null : state.streamingMessage,
+        activeTurnStartMs: isAssistant ? null : state.activeTurnStartMs,
         toolRuns: nextToolRuns,
         lastError: nextError,
         liveBashOutput: msg.role === "bashExecution" ? "" : state.liveBashOutput,

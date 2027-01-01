@@ -357,9 +357,6 @@ export function Timeline({
               Restart worker to apply update
             </button>
           )}
-          {thread.stats?.contextUsage?.percent != null && (
-            <span>CTX {Math.round(thread.stats.contextUsage.percent)}%</span>
-          )}
           {thread.stats != null && (
             <span>${thread.stats.cost.toFixed(3)}</span>
           )}

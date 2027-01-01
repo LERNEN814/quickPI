@@ -92,6 +92,7 @@ export interface AssistantMessage {
   responseModel?: string;
   thinkingLevel?: ThinkingLevel;
   usage?: Usage;
+  durationMs?: number;
   stopReason?:
     | "pending"
     | "stop"

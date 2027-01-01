@@ -1,13 +1,16 @@
 import { CornerDownLeft, ImagePlus, Square, Terminal, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ipc } from "../../lib/ipc";
 import { deriveAgentVisualState } from "../../lib/streamReconstructor";
+import { deriveThreadMetrics } from "../../lib/threadMetrics";
+import { useSettingsStore } from "../../stores/settingsStore";
 import type { ThreadRecord } from "../../stores/threadStore";
 import type { ImageContent, ThinkingLevel } from "../../types/pi";
 import { ExtensionWidgetBar } from "../stream/ExtensionWidgetBar";
 import { CodeMirrorInput } from "./CodeMirrorInput";
 import { ContextPill } from "./ContextPill";
 import { ModelPicker } from "./ModelPicker";
+import { ThreadMetricsBar } from "./ThreadMetricsBar";
 
 interface ComposerProps {
   thread: ThreadRecord;
@@ -55,6 +58,20 @@ export function Composer({
 
   const { stream, draft } = thread;
   const visualState = deriveAgentVisualState(stream);
+  const initialModels = useSettingsStore(
+    (s) => s.initialPiMetadata?.availableModels,
+  );
+  const metrics = useMemo(
+    () => deriveThreadMetrics(thread, initialModels ?? []),
+    [
+      thread.stream.messages,
+      thread.stream.streamingMessage,
+      thread.stats,
+      thread.model,
+      thread.availableModels,
+      initialModels,
+    ],
+  );
   const aboveWidgets = Object.values(stream.widgets).filter(
     (w) => w.placement === "aboveEditor",
   );
@@ -422,6 +439,8 @@ export function Composer({
             </div>
           </div>
         </div>
+
+        <ThreadMetricsBar metrics={metrics} />
 
         <ExtensionWidgetBar widgets={belowWidgets} />
       </div>
