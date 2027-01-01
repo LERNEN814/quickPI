@@ -51,7 +51,7 @@ export function UpdateCenterPopover() {
   );
 
   return (
-    <div className="fixed top-12 right-3 w-[400px] max-h-[82vh] rounded-2xl border border-sky-400/35 bg-[#0A0F1B]/95 backdrop-blur-2xl shadow-2xl z-40 flex flex-col overflow-hidden">
+    <div className="fixed top-12 right-3 w-[400px] max-h-[82vh] rounded-2xl border border-sky-400/35 bg-[#0A0F1B] shadow-2xl z-40 flex flex-col overflow-hidden">
       {/* Header */}
       <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
         <div>

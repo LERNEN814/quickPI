@@ -18,7 +18,7 @@ export function OnboardingView() {
 
   return (
     <div className="flex-1 flex items-center justify-center p-8 z-10">
-      <div className="max-w-lg w-full rounded-2xl border border-sky-400/25 bg-[#0A0F1B]/90 backdrop-blur-xl p-6 space-y-4 shadow-2xl">
+      <div className="max-w-lg w-full rounded-2xl border border-sky-400/25 bg-[#0A0F1B] p-6 space-y-4 shadow-2xl">
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-sky-300">
             <Terminal className="w-4 h-4" />

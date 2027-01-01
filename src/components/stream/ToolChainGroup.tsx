@@ -26,7 +26,7 @@ export function ToolChainGroup({ runs }: ToolChainGroupProps) {
   const extraCount = runs.length > 5 ? ` +${runs.length - 5}` : "";
 
   return (
-    <div className="rounded-xl border border-white/10 bg-[#0A101D]/75 backdrop-blur-md overflow-hidden">
+    <div className="rounded-xl border border-white/10 bg-[#0A101D]/92 overflow-hidden">
       <button
         type="button"
         onClick={() => setExpanded((e) => !e)}

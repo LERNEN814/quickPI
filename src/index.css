@@ -4,10 +4,10 @@
   color-scheme: dark;
   /* Semantic Design Tokens (v0.2) */
   --qp-bg: #070a11;
-  --qp-panel: rgba(9, 13, 22, 0.76);
+  --qp-panel: rgba(9, 13, 22, 0.94);
   --qp-panel-solid: #0a0f1b;
-  --qp-surface: rgba(11, 16, 30, 0.85);
-  --qp-surface-elevated: rgba(15, 23, 42, 0.92);
+  --qp-surface: rgba(11, 16, 30, 0.95);
+  --qp-surface-elevated: rgba(15, 23, 42, 0.97);
   --qp-border: rgba(56, 189, 248, 0.18);
   --qp-border-subtle: rgba(255, 255, 255, 0.08);
   --qp-accent: #38bdf8;

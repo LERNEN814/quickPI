@@ -185,7 +185,7 @@ export function TerminalDrawer({
       style={{ height: visible ? `${height}px` : 0 }}
       className={`${
         visible ? "flex" : "hidden"
-      } shrink-0 border-t border-white/10 bg-[#05070D]/95 backdrop-blur-xl flex-col z-10`}
+      } shrink-0 border-t border-white/10 bg-[#05070D]/97 flex-col z-10`}
     >
       <div className="px-2.5 py-1 border-b border-white/8 flex items-center justify-between gap-2 text-xs font-mono-code shrink-0">
         <div className="flex items-center gap-1 min-w-0 overflow-x-auto qp-scroll">

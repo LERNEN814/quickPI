@@ -37,7 +37,7 @@ export function ContextPill({
       </button>
 
       {open && (
-        <div className="absolute bottom-9 right-0 w-72 rounded-xl border border-sky-400/30 bg-[#0A0F1B]/95 backdrop-blur-xl p-3 shadow-2xl space-y-2 z-30">
+        <div className="absolute bottom-9 right-0 w-72 rounded-xl border border-sky-400/30 bg-[#0A0F1B] p-3 shadow-2xl space-y-2 z-30">
           <div className="text-xs font-medium text-slate-100">
             Compact Conversation Context
           </div>

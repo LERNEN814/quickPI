@@ -102,7 +102,7 @@ export function SessionTreeDrawer({
       className={
         embedded
           ? "flex-1 flex flex-col min-h-0"
-          : "w-80 shrink-0 border-l border-white/10 bg-[#080C16]/88 backdrop-blur-xl flex flex-col min-h-0 z-10"
+          : "w-80 shrink-0 border-l border-white/10 bg-[#080C16]/95 flex flex-col min-h-0 z-10"
       }
     >
       <div className="px-3 py-2.5 border-b border-white/8 flex items-center justify-between">

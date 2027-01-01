@@ -8,7 +8,7 @@ export function QuitConfirmModal() {
   if (!quitConfirmThreads) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
       <div className="max-w-sm w-full rounded-2xl border border-amber-400/35 bg-[#0A0F1B] p-5 space-y-4 shadow-2xl">
         <div className="flex items-start gap-2.5">
           <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />

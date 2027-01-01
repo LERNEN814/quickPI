@@ -321,12 +321,14 @@ export function Timeline({
   return (
     <div className="flex-1 flex flex-col min-h-0 relative">
       {/* Telemetry Strip */}
-      <div className="px-4 py-1.5 border-b border-white/8 bg-[#080C16]/60 backdrop-blur-sm flex items-center justify-between gap-3 text-xs font-mono-code shrink-0">
+      <div className="px-4 py-1.5 border-b border-white/8 bg-[#080C16]/94 flex items-center justify-between gap-3 text-xs font-mono-code shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <span
             className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] ${stateBadge.cls}`}
           >
-            <span className="w-1.5 h-1.5 rounded-full bg-current qp-pulse-glow" />
+            <span
+              className={`w-1.5 h-1.5 rounded-full bg-current ${visualState !== "idle" ? "qp-pulse-glow" : ""}`}
+            />
             {stateBadge.label}
           </span>
           {stream.retryNotice && (

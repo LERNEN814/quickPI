@@ -67,11 +67,11 @@ export function SettingsModal() {
 
   return (
     <div
-      className="fixed inset-0 bg-black/65 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+      className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4"
       onClick={() => setSettingsOpen(false)}
     >
       <div
-        className="w-full max-w-xl max-h-[85vh] rounded-2xl border border-sky-400/30 bg-[#0A0F1B]/95 backdrop-blur-2xl shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-xl max-h-[85vh] rounded-2xl border border-sky-400/30 bg-[#0A0F1B] shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">

@@ -107,7 +107,7 @@ export function Sidebar() {
   if (config.sidebarCollapsed) {
     return (
       <aside
-        className="w-12 shrink-0 border-r flex flex-col items-center justify-between py-2.5 backdrop-blur-md z-10 select-none"
+        className="w-12 shrink-0 border-r flex flex-col items-center justify-between py-2.5 z-10 select-none"
         style={{
           backgroundColor: preset.panelBg,
           borderColor: preset.border,
@@ -256,7 +256,7 @@ export function Sidebar() {
         backgroundColor: preset.panelBg,
         borderColor: preset.border,
       }}
-      className="shrink-0 border-r flex flex-col justify-between p-2.5 backdrop-blur-md z-10 select-none"
+      className="shrink-0 border-r flex flex-col justify-between p-2.5 z-10 select-none"
     >
       {/* Top: New Thread + Search + Worktree opt-in + Add Project */}
       <div className="space-y-1.5 pb-2 border-b border-white/8">

@@ -8,6 +8,7 @@ import {
   Square,
   X,
 } from "lucide-react";
+import { deriveAgentVisualState } from "../../lib/streamReconstructor";
 import { useSettingsStore } from "../../stores/settingsStore";
 import { useThreadStore } from "../../stores/threadStore";
 import { useUpdateStore } from "../../stores/updateStore";
@@ -29,6 +30,9 @@ export function Titlebar() {
   );
   const outdated = useUpdateStore((s) => s.outdated);
   const preset = PARTICLE_PRESETS[config.particlePreset];
+  const visualState = activeThread
+    ? deriveAgentVisualState(activeThread.stream)
+    : "idle";
 
   const handleMinimize = () => {
     void getCurrentWindow().minimize().catch(() => {});
@@ -49,7 +53,7 @@ export function Titlebar() {
   return (
     <header
       data-tauri-drag-region
-      className="h-10 px-3 flex items-center justify-between border-b shrink-0 backdrop-blur-md z-20 select-none"
+      className="h-10 px-3 flex items-center justify-between border-b shrink-0 z-20 select-none"
       style={{
         backgroundColor: preset.panelBg,
         borderColor: preset.border,
@@ -62,7 +66,7 @@ export function Titlebar() {
       >
         <div className="flex items-center gap-1.5 shrink-0">
           <span
-            className="w-2.5 h-2.5 rounded-full qp-pulse-glow"
+            className={`w-2.5 h-2.5 rounded-full ${visualState !== "idle" ? "qp-pulse-glow" : ""}`}
             style={{
               backgroundColor: preset.accent,
               boxShadow: `0 0 10px ${preset.accent}`,

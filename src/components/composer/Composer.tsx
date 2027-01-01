@@ -262,7 +262,7 @@ export function Composer({
 
         {/* Keyboard-navigable Autocomplete Dropdown */}
         {suggestions.length > 0 && (
-          <div className="rounded-xl border border-sky-400/25 bg-[#0A0F1B]/95 backdrop-blur-xl p-1 shadow-2xl max-h-48 overflow-y-auto qp-scroll">
+          <div className="rounded-xl border border-sky-400/25 bg-[#0A0F1B] p-1 shadow-2xl max-h-48 overflow-y-auto qp-scroll">
             {suggestions.map((s, idx) => (
               <button
                 key={s.label}
@@ -290,7 +290,7 @@ export function Composer({
 
         {/* Floating Composer Card */}
         <div
-          className={`rounded-2xl border bg-[#0B101E]/85 backdrop-blur-xl p-2.5 transition-all duration-300 ${borderGlow}`}
+          className={`rounded-2xl border bg-[#0B101E]/95 p-2.5 transition-colors duration-200 ${borderGlow}`}
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             e.preventDefault();

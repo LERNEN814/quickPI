@@ -18,7 +18,7 @@ export function ExtensionUiCard({ request, onRespond }: ExtensionUiCardProps) {
     });
 
   return (
-    <div className="rounded-xl border border-amber-400/35 bg-amber-500/8 backdrop-blur-md p-3.5 space-y-2.5 shadow-lg">
+    <div className="rounded-xl border border-amber-400/35 bg-[#1B150A]/92 p-3.5 space-y-2.5 shadow-lg">
       <div className="flex items-center justify-between gap-2 text-xs">
         <span className="inline-flex items-center gap-1.5 font-semibold text-amber-200">
           <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />

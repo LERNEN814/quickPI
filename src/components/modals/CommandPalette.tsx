@@ -237,11 +237,11 @@ export function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-start justify-center pt-16 p-4"
+      className="fixed inset-0 bg-black/70 z-50 flex items-start justify-center pt-16 p-4"
       onClick={() => setCommandPaletteOpen(false)}
     >
       <div
-        className="w-full max-w-xl rounded-2xl border border-sky-400/35 bg-[#0A0F1B]/95 backdrop-blur-2xl shadow-2xl overflow-hidden"
+        className="w-full max-w-xl rounded-2xl border border-sky-400/35 bg-[#0A0F1B] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-3.5 py-2.5 border-b border-white/10 flex items-center gap-2">

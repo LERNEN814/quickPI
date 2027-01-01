@@ -15,7 +15,7 @@ export function ThinkingBlock({
   const [expanded, setExpanded] = useState(streaming);
 
   return (
-    <div className="rounded-xl border border-white/10 bg-[#0C1220]/70 backdrop-blur-md overflow-hidden">
+    <div className="rounded-xl border border-white/10 bg-[#0C1220]/92 overflow-hidden">
       <button
         type="button"
         onClick={() => setExpanded((e) => !e)}
