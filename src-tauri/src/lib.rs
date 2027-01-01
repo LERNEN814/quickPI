@@ -2,6 +2,7 @@ pub mod config_store;
 pub mod git_service;
 pub mod handoff;
 pub mod job_object;
+pub mod pi_metadata;
 pub mod pi_resolver;
 pub mod pty_service;
 pub mod rpc_manager;
@@ -16,6 +17,10 @@ use handoff::{
     stage_bridge_to_uninstall_safe_dir, HandoffPayload,
 };
 use notify::RecommendedWatcher;
+use pi_metadata::{
+    load_initial_pi_metadata, save_cached_pi_metadata as persist_cached_pi_metadata,
+    InitialPiMetadata, SavePiMetadataInput,
+};
 use pi_resolver::{default_agent_dir, read_managed_version, resolve_pi, PiResolutionSource};
 use pty_service::{launch_external_terminal, PtyManager};
 use rpc_manager::{RpcManager, RpcSink, RpcStartOptions};
@@ -215,6 +220,27 @@ async fn get_app_config(state: State<'_, AppState>) -> Result<AppConfig, String>
 #[tauri::command]
 async fn save_app_config(state: State<'_, AppState>, config: AppConfig) -> Result<(), String> {
     state.config_store.save(&config)
+}
+
+#[tauri::command]
+async fn get_initial_pi_metadata(state: State<'_, AppState>) -> Result<InitialPiMetadata, String> {
+    let agent_dir = state.agent_dir.clone();
+    let store = state.config_store.clone();
+    tokio::task::spawn_blocking(move || load_initial_pi_metadata(&agent_dir, &store))
+        .await
+        .map_err(|e| format!("Failed to load initial Pi metadata: {e}"))
+}
+
+#[tauri::command]
+async fn save_cached_pi_metadata(
+    state: State<'_, AppState>,
+    metadata: SavePiMetadataInput,
+) -> Result<(), String> {
+    let agent_dir = state.agent_dir.clone();
+    let store = state.config_store.clone();
+    tokio::task::spawn_blocking(move || persist_cached_pi_metadata(&agent_dir, &store, metadata))
+        .await
+        .map_err(|e| format!("Failed to save Pi metadata cache: {e}"))?
 }
 
 #[tauri::command]
@@ -761,8 +787,14 @@ pub fn run() {
                 .find(|a| a.starts_with("quickpi://"))
                 .and_then(|u| parse_quickpi_uri(&u).ok());
 
+            let config_store = ConfigStore::new(ConfigStore::default_path());
+            let should_prewarm = initial_handoff.is_none();
+            let prewarm_cfg = config_store.load().unwrap_or_default();
+            let prewarm_agent_dir = agent_dir.clone();
+            let prewarm_rpc = rpc.clone();
+
             let state = AppState {
-                config_store: ConfigStore::new(ConfigStore::default_path()),
+                config_store,
                 agent_dir,
                 session_cache: Arc::new(SessionSummaryCache::new()),
                 rpc,
@@ -771,6 +803,42 @@ pub fn run() {
                 pending_handoff: Mutex::new(initial_handoff),
             };
             app.manage(state);
+
+            // Pre-spawn defaultWorkspace Pi RPC worker in background before WebView finishes booting
+            if should_prewarm {
+                if let Some(ws) = prewarm_cfg
+                    .default_workspace
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                {
+                    if !ws.exists() {
+                        let _ = std::fs::create_dir_all(&ws);
+                    }
+                    let eval = evaluate_project_trust(
+                        &ws,
+                        &prewarm_agent_dir,
+                        &prewarm_cfg.project_trust,
+                    );
+                    if eval.status != TrustEvaluationStatus::NeedsPrompt {
+                        let env_ov = std::env::var("PI_EXECUTABLE").ok();
+                        if let Ok(resolved) = resolve_pi(
+                            prewarm_cfg.pi_executable_path.as_deref(),
+                            env_ov.as_deref(),
+                            &prewarm_agent_dir,
+                            std::env::var_os("PATH").as_deref(),
+                        ) {
+                            let trust_args = trust_cli_args(&eval);
+                            tauri::async_runtime::spawn(async move {
+                                let _ = prewarm_rpc
+                                    .start_prewarmed(&resolved, ws, trust_args)
+                                    .await;
+                            });
+                        }
+                    }
+                }
+            }
 
             // System Tray setup
             let show_item = MenuItem::with_id(app, "show", "Show quickPI", true, None::<&str>)?;
@@ -835,6 +903,8 @@ pub fn run() {
             resolve_pi_status,
             get_app_config,
             save_app_config,
+            get_initial_pi_metadata,
+            save_cached_pi_metadata,
             list_projects_and_sessions,
             search_sessions,
             read_workspace_file,

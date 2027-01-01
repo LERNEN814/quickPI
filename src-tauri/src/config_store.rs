@@ -40,6 +40,23 @@ pub struct OutdatedStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct CachedPiMetadata {
+    pub models_mtime_ms: i64,
+    pub settings_mtime_ms: i64,
+    #[serde(default)]
+    pub model: Option<serde_json::Value>,
+    #[serde(default)]
+    pub available_models: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub thinking_level: Option<String>,
+    #[serde(default)]
+    pub available_thinking_levels: Vec<String>,
+    #[serde(default)]
+    pub commands: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     #[serde(default = "default_particle_preset")]
     pub particle_preset: String,
@@ -61,6 +78,8 @@ pub struct AppConfig {
     pub last_outdated_check_ms: Option<i64>,
     #[serde(default)]
     pub cached_outdated: Option<OutdatedStatus>,
+    #[serde(default)]
+    pub cached_pi_metadata: Option<CachedPiMetadata>,
     #[serde(default)]
     pub reduced_motion_override: Option<bool>,
     #[serde(default)]
@@ -90,6 +109,7 @@ impl Default for AppConfig {
             default_worktree_enabled: false,
             last_outdated_check_ms: None,
             cached_outdated: None,
+            cached_pi_metadata: None,
             reduced_motion_override: None,
             sidebar_width: None,
             sidebar_collapsed: false,
@@ -105,7 +125,7 @@ pub struct ConfigStore {
     lock: Arc<Mutex<()>>,
 }
 
-fn atomic_replace(src: &Path, dst: &Path) -> Result<(), String> {
+pub(crate) fn atomic_replace(src: &Path, dst: &Path) -> Result<(), String> {
     #[cfg(windows)]
     unsafe {
         use std::os::windows::ffi::OsStrExt;

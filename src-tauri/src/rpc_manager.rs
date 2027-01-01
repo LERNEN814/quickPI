@@ -1,12 +1,13 @@
 use crate::job_object::ProcessGuardian;
 use crate::pi_resolver::ResolvedPi;
+use crate::trust_service::normalize_windows_path;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock as StdRwLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
@@ -17,6 +18,7 @@ use uuid::Uuid;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const STDERR_RING_CAPACITY: usize = 30;
+const PREWARM_UNCLAIMED_TTL_SECS: u64 = 30;
 
 pub trait RpcSink: Send + Sync + 'static {
     fn emit_rpc_event(&self, thread_id: &str, event: Value);
@@ -76,9 +78,21 @@ struct WorkerHandle {
     exited_rx: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
+struct PrewarmedSlot {
+    cwd_key: String,
+    trust_args: Vec<String>,
+    handle: Arc<WorkerHandle>,
+    thread_id: Arc<StdRwLock<String>>,
+    claimed: Arc<AtomicBool>,
+    alive: Arc<AtomicBool>,
+    #[cfg(test)]
+    pid: Option<u32>,
+}
+
 pub struct RpcManager {
     sink: Arc<dyn RpcSink>,
     workers: Arc<Mutex<HashMap<String, Arc<WorkerHandle>>>>,
+    prewarmed: Arc<Mutex<Option<PrewarmedSlot>>>,
 }
 
 impl RpcManager {
@@ -86,6 +100,7 @@ impl RpcManager {
         Self {
             sink,
             workers: Arc::new(Mutex::new(HashMap::new())),
+            prewarmed: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -93,15 +108,24 @@ impl RpcManager {
         self.workers.lock().await.contains_key(thread_id)
     }
 
-    pub async fn start_thread(
+    #[cfg(test)]
+    pub async fn prewarmed_pid_for_test(&self) -> Option<u32> {
+        self.prewarmed
+            .lock()
+            .await
+            .as_ref()
+            .filter(|s| s.alive.load(Ordering::SeqCst))
+            .and_then(|s| s.pid)
+    }
+
+    async fn spawn_worker_handle(
         &self,
         resolved: &ResolvedPi,
-        opts: RpcStartOptions,
-    ) -> Result<(), String> {
-        if self.has_worker(&opts.thread_id).await {
-            return Ok(());
-        }
-
+        opts: &RpcStartOptions,
+        thread_id_cell: Arc<StdRwLock<String>>,
+        claimed: Arc<AtomicBool>,
+        alive: Arc<AtomicBool>,
+    ) -> Result<(Arc<WorkerHandle>, Option<u32>), String> {
         let mut cmd = Command::new(&resolved.program);
         cmd.args(&resolved.prefix_args);
         cmd.args(["--mode", "rpc"]);
@@ -135,10 +159,10 @@ impl RpcManager {
             .spawn()
             .map_err(|e| format!("Failed to spawn Pi RPC process: {e}"))?;
 
+        let pid = child.id();
         let guardian = ProcessGuardian::new()?;
-        if let Some(pid) = child.id() {
-            // Best-effort assign; if process already exited, ignore
-            let _ = guardian.assign_pid(pid);
+        if let Some(p) = pid {
+            let _ = guardian.assign_pid(p);
         }
 
         let mut stdin = child
@@ -172,11 +196,6 @@ impl RpcManager {
             guardian: guardian_arc.clone(),
             exited_rx: Mutex::new(Some(exited_rx)),
         });
-
-        self.workers
-            .lock()
-            .await
-            .insert(opts.thread_id.clone(), handle);
 
         // Writer task
         tokio::spawn(async move {
@@ -227,7 +246,8 @@ impl RpcManager {
         // Stdout reader & lifecycle supervisor task
         let sink = self.sink.clone();
         let workers_map = self.workers.clone();
-        let tid = opts.thread_id.clone();
+        let prewarmed_slot = self.prewarmed.clone();
+        let handle_ref = handle.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             let mut buf = Vec::new();
@@ -236,7 +256,6 @@ impl RpcManager {
                     Ok(Some(l)) => l,
                     Ok(None) => break,
                     Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-                        // Skip non-UTF-8 noise frame instead of stalling stdout drain
                         continue;
                     }
                     Err(_) => break,
@@ -252,16 +271,25 @@ impl RpcManager {
                             continue;
                         }
                     }
-                    sink.emit_rpc_event(&tid, val);
+                    if claimed.load(Ordering::SeqCst) {
+                        let tid = thread_id_cell.read().unwrap().clone();
+                        sink.emit_rpc_event(&tid, val);
+                    }
                 } else if rec_type == "extension_ui_request" {
-                    sink.emit_ext_ui(&tid, val);
+                    if claimed.load(Ordering::SeqCst) {
+                        let tid = thread_id_cell.read().unwrap().clone();
+                        sink.emit_ext_ui(&tid, val);
+                    }
                 } else {
                     match rec_type {
                         "agent_start" => is_streaming.store(true, Ordering::SeqCst),
                         "agent_settled" => is_streaming.store(false, Ordering::SeqCst),
                         _ => {}
                     }
-                    sink.emit_rpc_event(&tid, val);
+                    if claimed.load(Ordering::SeqCst) {
+                        let tid = thread_id_cell.read().unwrap().clone();
+                        sink.emit_rpc_event(&tid, val);
+                    }
                 }
             }
 
@@ -272,6 +300,7 @@ impl RpcManager {
             } else {
                 None
             };
+            alive.store(false, Ordering::SeqCst);
             is_streaming.store(false, Ordering::SeqCst);
 
             // Fail any outstanding correlated requests
@@ -287,13 +316,149 @@ impl RpcManager {
             drop(pend);
 
             let tail: Vec<String> = stderr_ring.lock().await.iter().cloned().collect();
-            let was_still_registered = workers_map.lock().await.remove(&tid).is_some();
-            if was_still_registered {
-                sink.emit_worker_exit(&tid, exit_code, tail);
+            if claimed.load(Ordering::SeqCst) {
+                let tid = thread_id_cell.read().unwrap().clone();
+                let was_still_registered = workers_map.lock().await.remove(&tid).is_some();
+                if was_still_registered {
+                    sink.emit_worker_exit(&tid, exit_code, tail);
+                }
+            } else {
+                // Silent cleanup for unclaimed prewarmed worker exits
+                let mut slot = prewarmed_slot.lock().await;
+                if slot
+                    .as_ref()
+                    .map(|s| Arc::ptr_eq(&s.handle, &handle_ref))
+                    .unwrap_or(false)
+                {
+                    slot.take();
+                }
             }
             let _ = guardian_arc.lock().await.take();
             let _ = exited_tx.send(());
         });
+
+        Ok((handle, pid))
+    }
+
+    pub async fn start_prewarmed(
+        &self,
+        resolved: &ResolvedPi,
+        cwd: PathBuf,
+        trust_args: Vec<String>,
+    ) -> Result<(), String> {
+        let cwd_key = normalize_windows_path(&cwd);
+        let temp_id = format!("prewarm-{}", Uuid::new_v4());
+        let opts = RpcStartOptions {
+            thread_id: temp_id.clone(),
+            cwd,
+            session_file: None,
+            fork_from: None,
+            no_session: false,
+            trust_args: trust_args.clone(),
+            initial_name: None,
+        };
+        let thread_id_cell = Arc::new(StdRwLock::new(temp_id));
+        let claimed = Arc::new(AtomicBool::new(false));
+        let alive = Arc::new(AtomicBool::new(true));
+
+        let (handle, _pid) = self
+            .spawn_worker_handle(
+                resolved,
+                &opts,
+                thread_id_cell.clone(),
+                claimed.clone(),
+                alive.clone(),
+            )
+            .await?;
+
+        let prev = {
+            let mut slot = self.prewarmed.lock().await;
+            slot.replace(PrewarmedSlot {
+                cwd_key,
+                trust_args,
+                handle: handle.clone(),
+                thread_id: thread_id_cell,
+                claimed,
+                alive,
+                #[cfg(test)]
+                pid: _pid,
+            })
+        };
+        if let Some(old) = prev {
+            tokio::spawn(Self::close_worker_handle(old.handle));
+        }
+
+        // Auto-expire unclaimed prewarmed worker after 30s so idle memory is never leaked
+        let prewarmed_arc = self.prewarmed.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(PREWARM_UNCLAIMED_TTL_SECS)).await;
+            let expired = {
+                let mut slot = prewarmed_arc.lock().await;
+                if slot
+                    .as_ref()
+                    .map(|s| Arc::ptr_eq(&s.handle, &handle))
+                    .unwrap_or(false)
+                {
+                    slot.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(s) = expired {
+                Self::close_worker_handle(s.handle).await;
+            }
+        });
+
+        Ok(())
+    }
+
+    pub async fn start_thread(
+        &self,
+        resolved: &ResolvedPi,
+        opts: RpcStartOptions,
+    ) -> Result<(), String> {
+        if self.has_worker(&opts.thread_id).await {
+            return Ok(());
+        }
+
+        // Atomically claim a matching prewarmed worker, or discard any mismatched one
+        let prewarm_candidate = self.prewarmed.lock().await.take();
+        if let Some(slot) = prewarm_candidate {
+            let can_claim = slot.alive.load(Ordering::SeqCst)
+                && !opts.no_session
+                && opts.session_file.is_none()
+                && opts.fork_from.is_none()
+                && opts
+                    .initial_name
+                    .as_deref()
+                    .map(|s| s.trim().is_empty())
+                    .unwrap_or(true)
+                && slot.cwd_key == normalize_windows_path(&opts.cwd)
+                && slot.trust_args == opts.trust_args;
+            if can_claim {
+                *slot.thread_id.write().unwrap() = opts.thread_id.clone();
+                slot.claimed.store(true, Ordering::SeqCst);
+                self.workers
+                    .lock()
+                    .await
+                    .insert(opts.thread_id.clone(), slot.handle);
+                return Ok(());
+            } else {
+                tokio::spawn(Self::close_worker_handle(slot.handle));
+            }
+        }
+
+        let thread_id_cell = Arc::new(StdRwLock::new(opts.thread_id.clone()));
+        let claimed = Arc::new(AtomicBool::new(true));
+        let alive = Arc::new(AtomicBool::new(true));
+        let (handle, _) = self
+            .spawn_worker_handle(resolved, &opts, thread_id_cell, claimed, alive)
+            .await?;
+
+        self.workers
+            .lock()
+            .await
+            .insert(opts.thread_id.clone(), handle);
 
         Ok(())
     }
@@ -425,6 +590,9 @@ impl RpcManager {
     }
 
     pub async fn shutdown_all(&self) {
+        if let Some(slot) = self.prewarmed.lock().await.take() {
+            Self::close_worker_handle(slot.handle).await;
+        }
         let all: Vec<Arc<WorkerHandle>> = {
             let mut map = self.workers.lock().await;
             map.drain().map(|(_, w)| w).collect()
@@ -764,5 +932,128 @@ process.stdin.on('end', () => process.exit(0));
         .unwrap();
         assert_eq!(resp["success"], true);
         mgr.close_thread("utf8").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_prewarmed_worker_is_claimed_atomically_on_matching_cwd_and_trust() {
+        let script = r#"
+let buf = Buffer.alloc(0);
+process.stdin.on('data', (chunk) => {
+  buf = Buffer.concat([buf, chunk]);
+  let idx;
+  while ((idx = buf.indexOf(10)) !== -1) {
+    const line = buf.subarray(0, idx).toString('utf8').replace(/\r$/, '');
+    buf = buf.subarray(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    process.stdout.write(JSON.stringify({ id: msg.id, type: 'response', command: msg.type, success: true, data: { pid: process.pid } }) + '\n');
+    process.stdout.write(JSON.stringify({ type: 'session_info_changed', name: 'Claimed' }) + '\n');
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+"#;
+        let sink = Arc::new(TestSink::default());
+        let mgr = RpcManager::new(sink.clone());
+        let resolved = mock_node_pi(script);
+        let cwd = std::env::current_dir().unwrap();
+
+        mgr.start_prewarmed(&resolved, cwd.clone(), vec!["--approve".into()])
+            .await
+            .unwrap();
+        let prewarm_pid = mgr.prewarmed_pid_for_test().await.expect("prewarmed pid");
+
+        mgr.start_thread(
+            &resolved,
+            RpcStartOptions {
+                thread_id: "t-claim".into(),
+                cwd,
+                session_file: None,
+                fork_from: None,
+                no_session: false,
+                trust_args: vec!["--approve".into()],
+                initial_name: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let resp = mgr
+            .send_command("t-claim", json!({"type": "get_state"}))
+            .await
+            .unwrap();
+        assert_eq!(resp["data"]["pid"].as_u64(), Some(prewarm_pid as u64));
+
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let events = sink.events.lock().unwrap();
+        assert!(events.iter().any(|(tid, ev)| tid == "t-claim" && ev["type"] == "session_info_changed"));
+        drop(events);
+
+        mgr.close_thread("t-claim").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_prewarmed_worker_mismatch_closes_prewarm_and_unclaimed_crash_emits_no_exit() {
+        let crash_script = r#"process.exit(1);"#;
+        let sink = Arc::new(TestSink::default());
+        let mgr = RpcManager::new(sink.clone());
+        let cwd = std::env::current_dir().unwrap();
+
+        mgr.start_prewarmed(&mock_node_pi(crash_script), cwd.clone(), vec![])
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(
+            sink.exits.lock().unwrap().is_empty(),
+            "unclaimed prewarmed crash must not emit worker-exit"
+        );
+
+        let echo_script = r#"
+let buf = Buffer.alloc(0);
+process.stdin.on('data', (chunk) => {
+  buf = Buffer.concat([buf, chunk]);
+  let idx;
+  while ((idx = buf.indexOf(10)) !== -1) {
+    const line = buf.subarray(0, idx).toString('utf8').replace(/\r$/, '');
+    buf = buf.subarray(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    process.stdout.write(JSON.stringify({ id: msg.id, type: 'response', command: msg.type, success: true, data: { pid: process.pid } }) + '\n');
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+"#;
+        let resolved = mock_node_pi(echo_script);
+        mgr.start_prewarmed(&resolved, cwd.clone(), vec![])
+            .await
+            .unwrap();
+        let prewarm_pid = mgr.prewarmed_pid_for_test().await.expect("prewarmed pid");
+
+        // Mismatch due to explicit session_file -> must discard prewarmed and spawn fresh
+        mgr.start_thread(
+            &resolved,
+            RpcStartOptions {
+                thread_id: "t-fresh".into(),
+                cwd: cwd.clone(),
+                session_file: Some(PathBuf::from("dummy.jsonl")),
+                fork_from: None,
+                no_session: false,
+                trust_args: vec![],
+                initial_name: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(mgr.prewarmed_pid_for_test().await.is_none());
+        let resp = mgr
+            .send_command("t-fresh", json!({"type": "get_state"}))
+            .await
+            .unwrap();
+        assert_ne!(resp["data"]["pid"].as_u64(), Some(prewarm_pid as u64));
+
+        // Verify shutdown_all drains an unclaimed prewarmed worker too
+        mgr.start_prewarmed(&resolved, cwd, vec![]).await.unwrap();
+        assert!(mgr.prewarmed_pid_for_test().await.is_some());
+        mgr.shutdown_all().await;
+        assert!(mgr.prewarmed_pid_for_test().await.is_none());
     }
 }
