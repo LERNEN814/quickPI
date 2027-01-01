@@ -57,6 +57,28 @@ pub struct CachedPiMetadata {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct BalanceConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_refresh_after_turn: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for BalanceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_refresh_after_turn: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     #[serde(default = "default_particle_preset")]
     pub particle_preset: String,
@@ -80,6 +102,8 @@ pub struct AppConfig {
     pub cached_outdated: Option<OutdatedStatus>,
     #[serde(default)]
     pub cached_pi_metadata: Option<CachedPiMetadata>,
+    #[serde(default)]
+    pub balance_config: BalanceConfig,
     #[serde(default)]
     pub reduced_motion_override: Option<bool>,
     #[serde(default)]
@@ -110,6 +134,7 @@ impl Default for AppConfig {
             last_outdated_check_ms: None,
             cached_outdated: None,
             cached_pi_metadata: None,
+            balance_config: BalanceConfig::default(),
             reduced_motion_override: None,
             sidebar_width: None,
             sidebar_collapsed: false,
@@ -315,5 +340,7 @@ mod tests {
         assert!(loaded.pinned_sessions.is_empty());
         assert!(!loaded.sidebar_collapsed);
         assert_eq!(loaded.sidebar_width, None);
+        assert!(loaded.balance_config.enabled);
+        assert!(loaded.balance_config.auto_refresh_after_turn);
     }
 }

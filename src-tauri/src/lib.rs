@@ -1,3 +1,4 @@
+pub mod balance_service;
 pub mod config_store;
 pub mod git_service;
 pub mod handoff;
@@ -10,6 +11,10 @@ pub mod session_store;
 pub mod trust_service;
 pub mod updater;
 
+use balance_service::{
+    default_secrets_path, get_opencode_key_status, query_all_balances, set_opencode_api_key,
+    BalanceEndpoints, BalanceKeyStatus, BalanceOverview,
+};
 use config_store::{AppConfig, ConfigStore, OutdatedStatus, WorktreeMeta};
 use git_service::{GitChangesSummary, WorkspaceFilePreview};
 use handoff::{
@@ -241,6 +246,35 @@ async fn save_cached_pi_metadata(
     tokio::task::spawn_blocking(move || persist_cached_pi_metadata(&agent_dir, &store, metadata))
         .await
         .map_err(|e| format!("Failed to save Pi metadata cache: {e}"))?
+}
+
+#[tauri::command]
+async fn balance_query_all(
+    state: State<'_, AppState>,
+    _force: bool,
+) -> Result<BalanceOverview, String> {
+    let agent_dir = state.agent_dir.clone();
+    let secrets_path = default_secrets_path();
+    let endpoints = BalanceEndpoints::default();
+    Ok(query_all_balances(&agent_dir, &secrets_path, &endpoints).await)
+}
+
+#[tauri::command]
+async fn balance_set_opencode_key(
+    api_key: Option<String>,
+) -> Result<BalanceKeyStatus, String> {
+    let secrets_path = default_secrets_path();
+    tokio::task::spawn_blocking(move || set_opencode_api_key(&secrets_path, api_key))
+        .await
+        .map_err(|e| format!("Failed to save OpenCode key: {e}"))?
+}
+
+#[tauri::command]
+async fn balance_get_key_status() -> Result<BalanceKeyStatus, String> {
+    let secrets_path = default_secrets_path();
+    tokio::task::spawn_blocking(move || get_opencode_key_status(&secrets_path))
+        .await
+        .map_err(|e| format!("Failed to read OpenCode key status: {e}"))
 }
 
 #[tauri::command]
@@ -905,6 +939,9 @@ pub fn run() {
             save_app_config,
             get_initial_pi_metadata,
             save_cached_pi_metadata,
+            balance_query_all,
+            balance_set_opencode_key,
+            balance_get_key_status,
             list_projects_and_sessions,
             search_sessions,
             read_workspace_file,
