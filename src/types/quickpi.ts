@@ -45,6 +45,52 @@ export interface OutdatedStatus {
   totalOutdatedCount: number;
 }
 
+export interface BalanceConfig {
+  enabled: boolean;
+  autoRefreshAfterTurn: boolean;
+}
+
+export interface BalanceCurrencyInfo {
+  currency: string;
+  totalBalance: string;
+  grantedBalance: string | null;
+  toppedUpBalance: string | null;
+}
+
+export interface QuotaWindowInfo {
+  label: string;
+  usedPercent: number;
+  status: string | null;
+  resetsInSeconds: number | null;
+}
+
+export interface ProviderBalanceSnapshot {
+  id: string;
+  kind: "deepseek" | "opencode" | string;
+  displayName: string;
+  sourceLabel: string;
+  keyHint: string | null;
+  status: "ok" | "low" | "exhausted" | "auth_error" | "error" | string;
+  isAvailable: boolean | null;
+  primaryCurrency: string | null;
+  primaryBalance: string | null;
+  balances: BalanceCurrencyInfo[];
+  quotaWindows: QuotaWindowInfo[];
+  dashboardUrl: string | null;
+  error: string | null;
+  fetchedAtMs: number;
+}
+
+export interface BalanceOverview {
+  providers: ProviderBalanceSnapshot[];
+  fetchedAtMs: number;
+}
+
+export interface BalanceKeyStatus {
+  configured: boolean;
+  maskedHint: string | null;
+}
+
 export type RightPaneMode = "review" | "files" | "tree";
 
 export interface AppConfig {
@@ -58,6 +104,7 @@ export interface AppConfig {
   defaultWorktreeEnabled: boolean;
   lastOutdatedCheckMs: number | null;
   cachedOutdated: OutdatedStatus | null;
+  balanceConfig: BalanceConfig;
   reducedMotionOverride: boolean | null;
   sidebarWidth: number | null;
   sidebarCollapsed: boolean;
@@ -76,6 +123,10 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   defaultWorktreeEnabled: false,
   lastOutdatedCheckMs: null,
   cachedOutdated: null,
+  balanceConfig: {
+    enabled: true,
+    autoRefreshAfterTurn: true,
+  },
   reducedMotionOverride: null,
   sidebarWidth: null,
   sidebarCollapsed: false,

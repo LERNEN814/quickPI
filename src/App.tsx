@@ -20,6 +20,7 @@ import { UpdateCenterPopover } from "./components/updates/UpdateCenterPopover";
 import { ipc, onHostEvent } from "./lib/ipc";
 import { attachGlobalShortcuts } from "./lib/shortcuts";
 import { deriveAgentVisualState } from "./lib/streamReconstructor";
+import { useBalanceStore } from "./stores/balanceStore";
 import { useSettingsStore } from "./stores/settingsStore";
 import { useThreadStore } from "./stores/threadStore";
 import { useUpdateStore } from "./stores/updateStore";
@@ -87,10 +88,12 @@ export default function App() {
     startupDoneRef.current = true;
     void (async () => {
       await hydrate();
-      // Parallelize workspace scan, packages, and outdated check so they never block default thread startup
+      // Parallelize workspace scan, packages, balance, and outdated check so they never block default thread startup
       void refreshWorkspace();
       void refreshPackages();
       void checkOutdated(false);
+      void useBalanceStore.getState().refresh(false);
+      void useBalanceStore.getState().loadKeyStatus();
 
       // Check any startup quickpi:// URI first; otherwise auto-open Default Startup Workspace
       const pending = await ipc.takePendingHandoff().catch(() => null);
@@ -185,6 +188,7 @@ export default function App() {
 
   // Host event listeners
   useEffect(() => {
+    let settingsBalanceTimer: ReturnType<typeof setTimeout> | null = null;
     const unsubs: Array<Promise<() => void>> = [
       onHostEvent("quickpi://rpc-event", ({ threadId, event }) => {
         useThreadStore.getState().handleRpcEvent(threadId, event);
@@ -207,6 +211,10 @@ export default function App() {
         void useWorkspaceStore.getState().refresh();
         if (payload?.kind === "settings") {
           void useSettingsStore.getState().refreshInitialPiMetadata();
+          if (settingsBalanceTimer) clearTimeout(settingsBalanceTimer);
+          settingsBalanceTimer = setTimeout(() => {
+            void useBalanceStore.getState().refresh(false);
+          }, 2000);
         }
       }),
       onHostEvent("quickpi://tray-new-thread", () => {
@@ -251,6 +259,7 @@ export default function App() {
     }
 
     return () => {
+      if (settingsBalanceTimer) clearTimeout(settingsBalanceTimer);
       for (const p of unsubs) {
         void p.then((fn) => fn());
       }

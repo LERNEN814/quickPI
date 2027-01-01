@@ -1,6 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { FolderSearch, Sparkles, Terminal, X } from "lucide-react";
-import { useState } from "react";
+import { FolderSearch, Sparkles, Terminal, Wallet, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useBalanceStore } from "../../stores/balanceStore";
 import { useSettingsStore } from "../../stores/settingsStore";
 import type { ParticlePreset } from "../../types/quickpi";
 import { PARTICLE_PRESETS } from "../particles/presets";
@@ -8,6 +9,7 @@ import { PARTICLE_PRESETS } from "../particles/presets";
 export function SettingsModal() {
   const {
     settingsOpen,
+    settingsFocusSection,
     setSettingsOpen,
     config,
     piStatus,
@@ -15,15 +17,61 @@ export function SettingsModal() {
     setPiExecutablePath,
     setDefaultWorkspace,
     setDefaultWorktreeEnabled,
+    setBalanceConfig,
     setReducedMotionOverride,
     installBridge,
     uninstallBridge,
   } = useSettingsStore();
+  const { keyStatus, loadKeyStatus, setOpencodeKey } = useBalanceStore();
 
   const [bridgeBusy, setBridgeBusy] = useState(false);
   const [bridgeMsg, setBridgeMsg] = useState<string | null>(null);
+  const [opencodeKeyDraft, setOpencodeKeyDraft] = useState("");
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [keyMsg, setKeyMsg] = useState<string | null>(null);
+  const balanceSectionRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    void loadKeyStatus();
+    if (settingsFocusSection === "balance") {
+      balanceSectionRef.current?.scrollIntoView?.({
+        behavior: "smooth",
+        block: "center",
+      });
+    }
+  }, [settingsOpen, settingsFocusSection, loadKeyStatus]);
 
   if (!settingsOpen) return null;
+
+  const handleSaveOpencodeKey = async () => {
+    const trimmed = opencodeKeyDraft.trim();
+    if (!trimmed) return;
+    setKeyBusy(true);
+    setKeyMsg(null);
+    try {
+      await setOpencodeKey(trimmed);
+      setOpencodeKeyDraft("");
+      setKeyMsg("Saved OpenCode Go API key in quickPI balance_secrets.json.");
+    } catch (err) {
+      setKeyMsg(String(err));
+    } finally {
+      setKeyBusy(false);
+    }
+  };
+
+  const handleRemoveOpencodeKey = async () => {
+    setKeyBusy(true);
+    setKeyMsg(null);
+    try {
+      await setOpencodeKey(null);
+      setKeyMsg("Removed OpenCode Go API key override.");
+    } catch (err) {
+      setKeyMsg(String(err));
+    } finally {
+      setKeyBusy(false);
+    }
+  };
 
   const handleBrowsePi = async () => {
     try {
@@ -212,6 +260,92 @@ export function SettingsModal() {
                 >
                   Reset
                 </button>
+              )}
+            </div>
+          </section>
+
+          {/* API Balance & Quota (DeepSeek Official + OpenCode Go) */}
+          <section
+            ref={balanceSectionRef}
+            className="space-y-2.5 rounded-xl border border-white/10 bg-white/3 p-3.5"
+          >
+            <div className="flex items-center gap-2">
+              <Wallet className="w-4 h-4 text-sky-400" />
+              <div className="font-mono-code text-[11px] uppercase tracking-wider text-slate-300">
+                API Balance &amp; Quota
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.balanceConfig?.enabled !== false}
+                onChange={(e) =>
+                  void setBalanceConfig({ enabled: e.target.checked })
+                }
+                className="accent-sky-400"
+              />
+              <span>Show API Balance card in sidebar footer</span>
+            </label>
+            <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.balanceConfig?.autoRefreshAfterTurn !== false}
+                onChange={(e) =>
+                  void setBalanceConfig({
+                    autoRefreshAfterTurn: e.target.checked,
+                  })
+                }
+                className="accent-sky-400"
+              />
+              <span>Auto-refresh balance after turns (60s debounce)</span>
+            </label>
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <label htmlFor="qp-opencode-key">
+                  OpenCode Go API Key (optional override)
+                </label>
+                {keyStatus.configured && keyStatus.maskedHint && (
+                  <span className="font-mono-code text-emerald-300">
+                    Configured: {keyStatus.maskedHint}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  id="qp-opencode-key"
+                  aria-label="OpenCode Go API Key"
+                  type="password"
+                  value={opencodeKeyDraft}
+                  onChange={(e) => setOpencodeKeyDraft(e.target.value)}
+                  placeholder="Auto-reads Pi models.json / auth.json when blank"
+                  className="flex-1 rounded-lg border border-white/10 bg-black/40 px-3 py-1.5 font-mono-code text-[11px] text-slate-200 focus:outline-none focus:border-sky-400/50"
+                />
+                <button
+                  type="button"
+                  disabled={keyBusy || !opencodeKeyDraft.trim()}
+                  onClick={() => void handleSaveOpencodeKey()}
+                  className="px-2.5 py-1.5 rounded-lg bg-sky-400 text-slate-950 font-medium hover:bg-sky-300 cursor-pointer disabled:opacity-40"
+                >
+                  Save Key
+                </button>
+                {keyStatus.configured && (
+                  <button
+                    type="button"
+                    disabled={keyBusy}
+                    onClick={() => void handleRemoveOpencodeKey()}
+                    className="px-2.5 py-1.5 rounded-lg border border-rose-400/35 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25 cursor-pointer disabled:opacity-40"
+                  >
+                    Remove Key
+                  </button>
+                )}
+              </div>
+              <p className="text-[10px] text-slate-500">
+                DeepSeek Official is detected automatically from ~/.pi/agent/models.json (read-only). Stored keys never leave Rust.
+              </p>
+              {keyMsg && (
+                <div className="font-mono-code text-[11px] text-sky-300">
+                  {keyMsg}
+                </div>
               )}
             </div>
           </section>

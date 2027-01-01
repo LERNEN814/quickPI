@@ -9,6 +9,8 @@ import type {
 } from "../types/pi";
 import type {
   AppConfig,
+  BalanceKeyStatus,
+  BalanceOverview,
   GitChangesSummary,
   HandoffPayload,
   InitialPiMetadata,
@@ -43,6 +45,12 @@ export const ipc = {
     invoke<InitialPiMetadata>("get_initial_pi_metadata"),
   saveCachedPiMetadata: (metadata: Omit<InitialPiMetadata, "source">) =>
     invoke<void>("save_cached_pi_metadata", { metadata }),
+  balanceQueryAll: (force: boolean) =>
+    invoke<BalanceOverview>("balance_query_all", { force }),
+  balanceSetOpencodeKey: (apiKey: string | null) =>
+    invoke<BalanceKeyStatus>("balance_set_opencode_key", { apiKey }),
+  balanceGetKeyStatus: () =>
+    invoke<BalanceKeyStatus>("balance_get_key_status"),
   listProjectsAndSessions: () => invoke<ProjectSummary[]>("list_projects_and_sessions"),
   searchSessions: (query: string, limit = 30) =>
     invoke<SessionSearchHit[]>("search_sessions", { query, limit }),

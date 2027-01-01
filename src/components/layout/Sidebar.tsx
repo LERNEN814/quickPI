@@ -19,6 +19,7 @@ import { useUpdateStore } from "../../stores/updateStore";
 import { useWorkspaceStore } from "../../stores/workspaceStore";
 import type { SessionSummary } from "../../types/quickpi";
 import { PARTICLE_PRESETS } from "../particles/presets";
+import { BalanceCard, CollapsedBalanceButton } from "./BalanceCard";
 
 export function Sidebar() {
   const {
@@ -143,20 +144,23 @@ export function Sidebar() {
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setUpdatePopoverOpen(true)}
-          className="relative p-2 rounded-lg text-sky-300 hover:bg-white/10 cursor-pointer transition"
-          title="Updates & Plugins"
-          aria-label="Updates and Plugins"
-        >
-          <Zap className="w-4 h-4" />
-          {outdatedCount > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-amber-500 text-slate-950 text-[9px] font-bold flex items-center justify-center">
-              {outdatedCount}
-            </span>
-          )}
-        </button>
+        <div className="flex flex-col items-center gap-1.5">
+          {config.balanceConfig?.enabled !== false && <CollapsedBalanceButton />}
+          <button
+            type="button"
+            onClick={() => setUpdatePopoverOpen(true)}
+            className="relative p-2 rounded-lg text-sky-300 hover:bg-white/10 cursor-pointer transition"
+            title="Updates & Plugins"
+            aria-label="Updates and Plugins"
+          >
+            <Zap className="w-4 h-4" />
+            {outdatedCount > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-amber-500 text-slate-950 text-[9px] font-bold flex items-center justify-center">
+                {outdatedCount}
+              </span>
+            )}
+          </button>
+        </div>
       </aside>
     );
   }
@@ -476,8 +480,9 @@ export function Sidebar() {
         )}
       </div>
 
-      {/* Footer: Installed Extension Capsules + One-Click Update Entry */}
+      {/* Footer: Balance Card + Installed Extension Capsules + One-Click Update Entry */}
       <div className="pt-2.5 mt-1 border-t border-white/8 space-y-2">
+        {config.balanceConfig?.enabled !== false && <BalanceCard />}
         {packages.length > 0 && (
           <div className="flex flex-wrap gap-1">
             {packages.slice(0, 3).map((p) => (

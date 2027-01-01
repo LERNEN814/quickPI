@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { ipc } from "../lib/ipc";
+import { useBalanceStore } from "./balanceStore";
 import { useSettingsStore } from "./settingsStore";
 import {
   applyExtensionUiRequest,
@@ -784,6 +785,7 @@ export const useThreadStore = create<ThreadStore>((set, get) => ({
     if (event.type === "agent_settled") {
       void hydrateStats(threadId, set);
       void get().refreshChanges(threadId);
+      void useBalanceStore.getState().refreshIfStale(60_000);
     }
   },
 

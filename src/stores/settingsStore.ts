@@ -3,6 +3,7 @@ import { ipc } from "../lib/ipc";
 import {
   DEFAULT_APP_CONFIG,
   type AppConfig,
+  type BalanceConfig,
   type InitialPiMetadata,
   type ParticlePreset,
   type PiStatus,
@@ -22,6 +23,7 @@ interface SettingsStore {
   terminalOpen: boolean;
   updatePopoverOpen: boolean;
   settingsOpen: boolean;
+  settingsFocusSection: string | null;
   commandPaletteOpen: boolean;
   quitConfirmThreads: string[] | null;
 
@@ -33,6 +35,7 @@ interface SettingsStore {
   setPiExecutablePath: (path: string | null) => Promise<void>;
   setDefaultWorkspace: (path: string | null) => Promise<void>;
   setDefaultWorktreeEnabled: (enabled: boolean) => Promise<void>;
+  setBalanceConfig: (patch: Partial<BalanceConfig>) => Promise<void>;
   setReducedMotionOverride: (override: boolean | null) => Promise<void>;
   pinProject: (cwd: string) => Promise<void>;
   togglePinSession: (sessionFile: string) => Promise<void>;
@@ -45,7 +48,7 @@ interface SettingsStore {
   closeRightDrawer: () => void;
   toggleTerminal: () => void;
   setUpdatePopoverOpen: (open: boolean) => void;
-  setSettingsOpen: (open: boolean) => void;
+  setSettingsOpen: (open: boolean, focusSection?: string | null) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setQuitConfirmThreads: (threads: string[] | null) => void;
   installBridge: () => Promise<void>;
@@ -61,6 +64,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   terminalOpen: false,
   updatePopoverOpen: false,
   settingsOpen: false,
+  settingsFocusSection: null,
   commandPaletteOpen: false,
   quitConfirmThreads: null,
 
@@ -70,7 +74,14 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
       ipc.resolvePiStatus().catch(() => null),
       ipc.getInitialPiMetadata().catch(() => null),
     ]);
-    const config: AppConfig = { ...DEFAULT_APP_CONFIG, ...rawConfig };
+    const config: AppConfig = {
+      ...DEFAULT_APP_CONFIG,
+      ...rawConfig,
+      balanceConfig: {
+        ...DEFAULT_APP_CONFIG.balanceConfig,
+        ...(rawConfig.balanceConfig ?? {}),
+      },
+    };
     set({ config, piStatus, initialPiMetadata, loaded: true });
   },
 
@@ -115,6 +126,20 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
 
   setDefaultWorktreeEnabled: async (defaultWorktreeEnabled) => {
     const next = { ...get().config, defaultWorktreeEnabled };
+    set({ config: next });
+    await ipc.saveAppConfig(next);
+  },
+
+  setBalanceConfig: async (patch) => {
+    const cur = get().config;
+    const next: AppConfig = {
+      ...cur,
+      balanceConfig: {
+        ...DEFAULT_APP_CONFIG.balanceConfig,
+        ...cur.balanceConfig,
+        ...patch,
+      },
+    };
     set({ config: next });
     await ipc.saveAppConfig(next);
   },
@@ -181,7 +206,8 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   closeRightDrawer: () => set({ rightDrawerMode: null }),
   toggleTerminal: () => set((s) => ({ terminalOpen: !s.terminalOpen })),
   setUpdatePopoverOpen: (updatePopoverOpen) => set({ updatePopoverOpen }),
-  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  setSettingsOpen: (settingsOpen, focusSection = null) =>
+    set({ settingsOpen, settingsFocusSection: settingsOpen ? focusSection : null }),
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
   setQuitConfirmThreads: (quitConfirmThreads) => set({ quitConfirmThreads }),
 
